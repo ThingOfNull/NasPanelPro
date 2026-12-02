@@ -1,0 +1,25 @@
+services:
+  naspanel:
+    build: .
+    image: naspanel-pro:latest
+    container_name: naspanel-pro
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/dri:/dev/dri
+    shm_size: "256m"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      NASPANEL_HTTP_ADDR: ":8090"
+      NASPANEL_LAYOUT_PATH: /app/configs/layout.json
+      NASPANEL_NODES_PATH: /app/configs/nodes.json
+    volumes:
+      - ${NASPANEL_CONFIG_DIR:-./configs}:/app/configs
+    networks:
+      macvlan_net:
+        ipv4_address: ${NASPANEL_IP:-192.168.1.200}
+
+networks:
+  macvlan_net:
+    external: true
+    name: ${NASPANEL_NETWORK:-macvlan-net}

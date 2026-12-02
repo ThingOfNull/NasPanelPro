@@ -1,69 +1,147 @@
 import { create } from 'zustand'
 import { api } from '../api'
-import i18n from '../i18n'
-import type { LayoutConfig, NetdataNode } from '../types'
+import type { DisplayState, LayoutConfig, LiveSnapshot, NetdataNode, WidgetLiveData } from '../types'
 
-type AppState = {
+interface AppState {
   layout: LayoutConfig | null
+  savedLayoutJson: string
+  historyPast: LayoutConfig[]
+  historyFuture: LayoutConfig[]
   nodes: NetdataNode[]
+  live: LiveSnapshot
+  draftPreviews: Record<string, WidgetLiveData>
+  display: DisplayState | null
+  streamConnected: boolean
   status: string
-  setStatus: (s: string) => void
-  loadLayout: () => Promise<void>
-  loadNodes: () => Promise<void>
-  setLayout: (l: LayoutConfig) => void
+  statusKind: 'info' | 'ok' | 'error'
+
+  setLayout: (l: LayoutConfig, recordHistory?: boolean) => void
+  undo: () => void
+  redo: () => void
   setNodes: (n: NetdataNode[]) => void
+  setLive: (snap: LiveSnapshot) => void
+  setDraftPreview: (key: string, data: WidgetLiveData) => void
+  setDisplay: (st: DisplayState) => void
+  setStreamConnected: (ok: boolean) => void
+  setStatus: (s: string, kind?: 'info' | 'ok' | 'error') => void
+
+  loadLayout: () => Promise<void>
   saveLayout: () => Promise<void>
+  loadNodes: () => Promise<void>
   saveNodes: () => Promise<void>
-  saveSettings: () => Promise<void>
-  /** 节点 ID 变更时，同步更新所有 widget 中引用该旧 ID 的 node_id 字段。 */
   renameNodeId: (oldId: string, newId: string) => void
+  isDirty: () => boolean
 }
+
+const MAX_HISTORY = 40
 
 export const useAppStore = create<AppState>((set, get) => ({
   layout: null,
+  savedLayoutJson: '',
+  historyPast: [],
+  historyFuture: [],
   nodes: [],
+  live: { timestamp: 0, widgets: {} },
+  draftPreviews: {},
+  display: null,
+  streamConnected: false,
   status: '',
-  setStatus: (s) => set({ status: s }),
-  loadLayout: async () => {
-    const l = await api.getLayout()
-    set({ layout: l })
+  statusKind: 'info',
+
+  setLayout: (next, recordHistory = true) =>
+    set((state) => {
+      if (!recordHistory || !state.layout) {
+        return { layout: next }
+      }
+      const past = [...state.historyPast, structuredClone(state.layout)]
+      if (past.length > MAX_HISTORY) past.shift()
+      return { layout: next, historyPast: past, historyFuture: [] }
+    }),
+
+  undo: () =>
+    set((state) => {
+      if (state.historyPast.length === 0 || !state.layout) return state
+      const prev = state.historyPast[state.historyPast.length - 1]
+      return {
+        layout: prev,
+        historyPast: state.historyPast.slice(0, -1),
+        historyFuture: [structuredClone(state.layout), ...state.historyFuture].slice(0, MAX_HISTORY),
+      }
+    }),
+
+  redo: () =>
+    set((state) => {
+      if (state.historyFuture.length === 0 || !state.layout) return state
+      const next = state.historyFuture[0]
+      return {
+        layout: next,
+        historyPast: [...state.historyPast, structuredClone(state.layout)].slice(-MAX_HISTORY),
+        historyFuture: state.historyFuture.slice(1),
+      }
+    }),
+
+  setNodes: (nodes) => set({ nodes }),
+  setLive: (live) => set({ live }),
+  setDraftPreview: (key, data) =>
+    set((state) => ({
+      draftPreviews: { ...state.draftPreviews, [key]: data },
+    })),
+  setDisplay: (display) => set({ display }),
+  setStreamConnected: (streamConnected) => set({ streamConnected }),
+  setStatus: (status, kind = 'info') => set({ status, statusKind: kind }),
+
+  isDirty: () => {
+    const { layout, savedLayoutJson } = get()
+    if (!layout) return false
+    return JSON.stringify(layout) !== savedLayoutJson
   },
+
+  loadLayout: async () => {
+    const layout = await api.getLayout()
+    set({
+      layout,
+      savedLayoutJson: JSON.stringify(layout),
+      historyPast: [],
+      historyFuture: [],
+      draftPreviews: {},
+    })
+  },
+
+  saveLayout: async () => {
+    const l = get().layout
+    if (!l) return
+    await api.putLayout(l)
+    set({
+      savedLayoutJson: JSON.stringify(l),
+      draftPreviews: {},
+      status: '已保存并实时推送至屏幕 / Saved & pushed to display',
+      statusKind: 'ok',
+    })
+  },
+
   loadNodes: async () => {
     const f = await api.getNodes()
     set({ nodes: f.nodes ?? [] })
   },
-  setLayout: (l) => set({ layout: l }),
-  setNodes: (n) => set({ nodes: n }),
-  saveLayout: async () => {
-    const { layout } = get()
-    if (!layout) return
-    await api.putLayout(layout)
-    set({ status: i18n.t('status.layoutSaved') })
-  },
+
   saveNodes: async () => {
-    const { nodes } = get()
-    await api.putNodes({ nodes })
-    set({ status: i18n.t('status.nodesSaved') })
+    await api.putNodes({ nodes: get().nodes })
+    set({ status: '数据源已保存 / Nodes saved', statusKind: 'ok' })
   },
-  saveSettings: async () => {
-    const { layout, nodes } = get()
-    if (!layout) return
-    // 直接保存顶层字段（screen_width/screen_height/layout_rotation），不再写冗余的 settings 块。
-    await api.putLayout(layout)
-    await api.putNodes({ nodes })
-    set({ status: i18n.t('status.settingsSaved') })
-  },
+
   renameNodeId: (oldId, newId) => {
-    const { layout } = get()
-    if (!layout || oldId === newId) return
-    const next = structuredClone(layout)
-    next.scenes.forEach((scene) => {
-      scene.widgets.forEach((w) => {
+    const l = get().layout
+    if (!l || !oldId || oldId === newId) return
+    let changed = false
+    const next = structuredClone(l)
+    for (const sc of next.scenes) {
+      for (const w of sc.widgets) {
         if (w.node_id === oldId) {
-          w.node_id = newId || undefined
+          w.node_id = newId
+          changed = true
         }
-      })
-    })
-    set({ layout: next })
+      }
+    }
+    if (changed) set({ layout: next })
   },
 }))

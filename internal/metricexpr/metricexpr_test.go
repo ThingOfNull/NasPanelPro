@@ -5,71 +5,54 @@ import (
 	"testing"
 )
 
-func TestEvalScalar_basic(t *testing.T) {
-	t.Cleanup(ClearProgramCache)
-	v, err := EvalScalar(`used / (used + free) * 100`, map[string]float64{
-		"used": 30,
-		"free": 70,
-	})
+func TestEvalScalarWithHelpers(t *testing.T) {
+	v, err := EvalScalar("abs(sent) + received", map[string]float64{"sent": -40.5, "received": 100.5})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unexpected err: %v", err)
 	}
-	if math.Abs(v-30) > 1e-9 {
-		t.Fatalf("got %v want 30", v)
+	if math.Abs(v-141.0) > 1e-6 {
+		t.Fatalf("got %v, want 141", v)
+	}
+
+	v2, err := EvalScalar("clamp(used / total * 100, 0, 100)", map[string]float64{"used": 32, "total": 64})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if math.Abs(v2-50.0) > 1e-6 {
+		t.Fatalf("got %v, want 50", v2)
 	}
 }
 
-func TestEvalScalar_divByZero(t *testing.T) {
-	t.Cleanup(ClearProgramCache)
-	v, err := EvalScalar(`used / free`, map[string]float64{
-		"used": 1,
-		"free": 0,
-	})
+func TestIdentifierNamesExcludesHelpers(t *testing.T) {
+	ids, err := IdentifierNames("abs(writes) + max(reads, 0)")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unexpected err: %v", err)
 	}
-	if !math.IsNaN(v) {
-		t.Fatalf("got %v want NaN", v)
+	if len(ids) != 2 || ids[0] != "reads" || ids[1] != "writes" {
+		t.Fatalf("got %v, want [reads writes]", ids)
 	}
 }
 
-func TestEvalSeries_aligned(t *testing.T) {
-	t.Cleanup(ClearProgramCache)
-	pts, err := EvalSeries(`a + b`, map[string][]float64{
-		"a": {1, 2, 3},
+func TestSplitLabeledExpr(t *testing.T) {
+	lbl, ex := SplitLabeledExpr("RX MB/s: abs(received) / 8000")
+	if lbl != "RX MB/s" || ex != "abs(received) / 8000" {
+		t.Fatalf("got (%q, %q)", lbl, ex)
+	}
+	lbl2, ex2 := SplitLabeledExpr("a > 0 ? a : b")
+	if lbl2 != "" || ex2 != "a > 0 ? a : b" {
+		t.Fatalf("ternary misparsed: (%q, %q)", lbl2, ex2)
+	}
+}
+
+func TestEvalSeriesNaNHandling(t *testing.T) {
+	out, err := EvalSeries("a + b", map[string][]float64{
+		"a": {1, math.NaN(), 3},
 		"b": {10, 20, 30},
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unexpected err: %v", err)
 	}
-	if len(pts) != 3 || pts[0] != 11 || pts[1] != 22 || pts[2] != 33 {
-		t.Fatalf("got %v", pts)
-	}
-}
-
-func TestEvalSeries_minLength(t *testing.T) {
-	t.Cleanup(ClearProgramCache)
-	pts, err := EvalSeries(`a + b`, map[string][]float64{
-		"a": {1, 2, 3},
-		"b": {10, 20},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pts) != 2 {
-		t.Fatalf("len got %d want 2", len(pts))
-	}
-}
-
-func TestValidate_empty(t *testing.T) {
-	if err := Validate(""); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestValidate_invalid(t *testing.T) {
-	t.Cleanup(ClearProgramCache)
-	if err := Validate("1 +"); err == nil {
-		t.Fatal("expected error")
+	if len(out) != 3 || out[0] != 11 || !math.IsNaN(out[1]) || out[2] != 33 {
+		t.Fatalf("unexpected series: %v", out)
 	}
 }

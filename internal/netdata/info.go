@@ -9,17 +9,21 @@ import (
 	"strings"
 )
 
-// ProbeResult 连通性探测结果（供 WebUI /api/nodes/:id/test）。
+// ProbeResult holds connectivity and host metadata returned by /api/nodes/:id/test.
 type ProbeResult struct {
 	Version    string `json:"version"`
+	Hostname   string `json:"hostname,omitempty"`
+	OSName     string `json:"os_name,omitempty"`
+	Cores      string `json:"cores_total,omitempty"`
+	RAMTotal   string `json:"ram_total,omitempty"`
 	ChartCount int    `json:"chart_count"`
 	OK         bool   `json:"ok"`
 	Error      string `json:"error,omitempty"`
 }
 
-// Probe 请求 /api/v1/info 与 /api/v1/charts，验证节点可达。
+// Probe verifies Netdata reachability via /api/v1/info and /api/v1/charts.
 func (c *Client) Probe(ctx context.Context) ProbeResult {
-	base := strings.TrimRight(c.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	if base == "" {
 		return ProbeResult{Error: "empty base url"}
 	}
@@ -44,21 +48,32 @@ func (c *Client) Probe(ctx context.Context) ProbeResult {
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return ProbeResult{Error: "info json: " + err.Error()}
 	}
-	ver := ""
+
+	res := ProbeResult{}
 	if v, ok := info["version"].(string); ok {
-		ver = v
+		res.Version = v
 	}
-	if ver == "" {
-		if m, ok := info["netdata"].(map[string]any); ok {
-			if v, ok := m["version"].(string); ok {
-				ver = v
-			}
+	if hosts, ok := info["mirrored_hosts"].([]any); ok && len(hosts) > 0 {
+		if h, ok := hosts[0].(string); ok {
+			res.Hostname = h
 		}
+	}
+	if v, ok := info["os_name"].(string); ok {
+		res.OSName = v
+	}
+	if v, ok := info["cores_total"].(string); ok {
+		res.Cores = v
+	}
+	if v, ok := info["ram_total"].(string); ok {
+		res.RAMTotal = v
 	}
 
 	charts, err := c.FetchCharts(ctx)
 	if err != nil {
-		return ProbeResult{Version: ver, Error: "charts: " + err.Error()}
+		res.Error = "charts: " + err.Error()
+		return res
 	}
-	return ProbeResult{Version: ver, ChartCount: len(charts), OK: true}
+	res.ChartCount = len(charts)
+	res.OK = true
+	return res
 }

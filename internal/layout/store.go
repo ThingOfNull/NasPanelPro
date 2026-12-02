@@ -1,32 +1,46 @@
 package layout
 
 import (
+	"sync"
 	"sync/atomic"
 )
 
-// Store 保存当前布局快照，供 Gin 与渲染循环并发读写。
+// Store holds the active LayoutConfig with lock-free reads and change subscriptions.
 type Store struct {
 	v atomic.Value // *LayoutConfig
+
+	subMu sync.Mutex
+	subs  map[uint64]func(LayoutConfig)
+	seq   uint64
 }
 
-// Get 返回内存中布局的浅拷贝（避免调用方修改内部指针共享）。
+// Get returns a shallow copy of the current layout (default if unset).
 func (s *Store) Get() LayoutConfig {
 	x := s.v.Load()
 	if x == nil {
 		return DefaultLayout()
 	}
-	src := x.(*LayoutConfig)
-	cp := *src
-	return cp
+	return *(x.(*LayoutConfig))
 }
 
-// Put 替换快照（c 会被复制到堆上新对象）。
+// Put atomically replaces the active layout and notifies subscribers.
 func (s *Store) Put(c LayoutConfig) {
 	cp := c
 	s.v.Store(&cp)
+
+	s.subMu.Lock()
+	fns := make([]func(LayoutConfig), 0, len(s.subs))
+	for _, fn := range s.subs {
+		fns = append(fns, fn)
+	}
+	s.subMu.Unlock()
+
+	for _, fn := range fns {
+		fn(cp)
+	}
 }
 
-// Ptr 返回只读指针仅供渲染热路径（勿修改 *LayoutConfig 字段）。
+// Ptr returns a read-only pointer to the current layout snapshot.
 func (s *Store) Ptr() *LayoutConfig {
 	x := s.v.Load()
 	if x == nil {
@@ -34,4 +48,22 @@ func (s *Store) Ptr() *LayoutConfig {
 		return &d
 	}
 	return x.(*LayoutConfig)
+}
+
+// Subscribe registers a callback invoked whenever Put updates the layout.
+func (s *Store) Subscribe(fn func(LayoutConfig)) (unsubscribe func()) {
+	s.subMu.Lock()
+	if s.subs == nil {
+		s.subs = make(map[uint64]func(LayoutConfig))
+	}
+	s.seq++
+	id := s.seq
+	s.subs[id] = fn
+	s.subMu.Unlock()
+
+	return func() {
+		s.subMu.Lock()
+		delete(s.subs, id)
+		s.subMu.Unlock()
+	}
 }

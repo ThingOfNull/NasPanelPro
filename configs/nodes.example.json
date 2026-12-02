@@ -1,0 +1,11 @@
+{
+  "nodes": [
+    {
+      "id": "nas-main",
+      "name": "Home NAS",
+      "host": "127.0.0.1",
+      "port": 19999,
+      "secure": false
+    }
+  ]
+}

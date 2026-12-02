@@ -1,50 +1,51 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { setStoredLang } from '../i18n'
+import { IconSave } from '../components/Icons'
+import { validateLayoutConfig } from '../layoutValidate'
 import DataSourcesSection from '../settings/DataSourcesSection'
 import LayoutHardwareSection from '../settings/LayoutHardwareSection'
 import { useAppStore } from '../store/appStore'
 
 export default function SettingsPage() {
-  const { t, i18n } = useTranslation()
-  const { saveSettings, setStatus } = useAppStore()
+  const { t } = useTranslation()
+  const { saveNodes, saveLayout, setStatus } = useAppStore()
+  const [saving, setSaving] = useState(false)
+
+  const saveAll = async () => {
+    const l = useAppStore.getState().layout
+    if (l) {
+      const err = validateLayoutConfig(l)
+      if (err) {
+        setStatus(err, 'error')
+        return
+      }
+    }
+    setSaving(true)
+    try {
+      await saveNodes()
+      await saveLayout()
+      setStatus(t('settings.savedAll'), 'ok')
+    } catch (e) {
+      setStatus(t('settings.saveFailed', { msg: String(e) }), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
-    <div className="max-w-5xl mx-auto p-6 space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold">{t('settingsPage.title')}</h1>
+    <div className="max-w-5xl mx-auto p-5 space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-xl font-bold text-slate-100">{t('settings.title')}</h1>
         <button
           type="button"
-          onClick={() => saveSettings().catch((e) => setStatus(String(e)))}
-          className="px-4 py-2 rounded bg-emerald-700 hover:bg-emerald-600 text-sm shrink-0"
+          disabled={saving}
+          onClick={saveAll}
+          className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50 shadow-lg"
         >
-          {t('settingsPage.saveAll')}
+          <IconSave size={14} />
+          {t('settings.saveAll')}
         </button>
       </div>
-
-      <section className="space-y-3 border border-zinc-800 rounded-lg p-4">
-        <h2 className="text-sm font-medium text-zinc-400">{t('settingsPage.language')}</h2>
-        <div className="flex gap-4 text-sm">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              name="lang"
-              checked={i18n.language === 'zh'}
-              onChange={() => setStoredLang('zh')}
-            />
-            {t('settingsPage.langZh')}
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              name="lang"
-              checked={i18n.language === 'en'}
-              onChange={() => setStoredLang('en')}
-            />
-            {t('settingsPage.langEn')}
-          </label>
-        </div>
-      </section>
-
       <DataSourcesSection />
       <LayoutHardwareSection />
     </div>

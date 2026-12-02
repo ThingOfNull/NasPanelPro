@@ -1,171 +1,97 @@
-# NasPanel
+# NasPanel Pro
 
-**English** | [中文](#naspanel-1)
+**English** | [中文](#naspanel-pro-中文)
 
-A **lightweight** **X11-less, DRM-direct Linux status display panel** for **home NAS / homelab**: it **renders the dashboard on a physical monitor** (KMS/DRM, no X11 / no full desktop) and includes a **browser-based layout editor** for widgets, scenes, and data sources.
-
----
-
-## Features
-
-- **Direct rendering**: [Raylib](https://www.raylib.com/) **DRM/KMS** backend (`-tags drm`) for bare-metal or embedded panels.
-- **Data sources**: backends in `configs/nodes.json`; widgets bind chart IDs and dimensions (**Netdata API only for now**).
-- **Widget types**: text, gauge, line chart, progress bar, histogram.
-- **Scenes**: multiple screens with timed rotation and cross-fade.
-- **Web UI** (embedded in the binary): visual editor, settings (canvas, rotation, intervals), data source probes, i18n (Chinese / English).
-- **HTTP API**: Gin serves the SPA and REST endpoints for layout and nodes; optional to disable.
-- **Ops-oriented extras**: optional supervisor hooks (TTY / VCS, `chvt`) for coexisting with a text console on appliances—see code and env vars if you need them.
+A **modern, true 100% WYSIWYG**, X11/Wayland-less **direct Linux DRM/KMS hardware telemetry panel** for home NAS / TrueNAS / homelab secondary displays (such as 8.8" / 7.9" `480×1280` / `1280×480` bar LCD screens).
 
 ---
 
-## Quick start
+## Architecture Highlights
 
-### Requirements
-
-- **Go** 1.22+ (see `go.mod`)
-- **Node.js** + **npm** (only to build the Web UI)
-- **Linux** with DRM stack and **CGO** + Raylib **DRM** build dependencies (see `build.sh` comments)
-- A reachable **metrics** HTTP endpoint (**Netdata API only for now**; see `configs/nodes.json`)
-
-### Build
-
-```bash
-./build.sh
-```
-
-This runs `npm install && npm run build` in `webui/`, then:
-
-```bash
-CGO_ENABLED=1 go build -tags drm -trimpath -o naspanel ./cmd/naspanel
-```
-
-To skip the frontend when `internal/server/webui-dist` is already present:
-
-```bash
-SKIP_WEBUI=1 ./build.sh
-```
-
-### Run
-
-```bash
-./naspanel
-```
-
-- Open **`http://<host>:8090/`** for the Web UI (default listen `:8090`).
-- Layout file: **`configs/layout.json`** (override with `NASPANEL_LAYOUT_PATH`).
-- Nodes file: **`configs/nodes.json`** (override with `NASPANEL_NODES_PATH`).
-
-### DRM text / CJK
-
-The default Raylib font is Latin-only. For **Chinese (or full Unicode) titles**, set a font path:
-
-```bash
-export NASPANEL_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
-```
-
-More runtime options: **`docs/naspanel-run.md`**.
+- **100% Pixel-Perfect WYSIWYG**: One unified React + SVG telemetry engine (`<PanelCanvas />`) renders identically in the **Web Studio Editor**, the **Live Preview (`/display`)**, and on the **Physical HDMI/DRM Screen** via an embedded headless Chromium CDP bridge.
+- **Pure-Go Direct DRM/KMS Presenter (Zero CGO, Zero Raylib, Zero X11/Wayland)**:
+  - Talks directly to Linux `/dev/dri/card0` using double-buffered `XRGB8888` dumb buffers with proper hardware stride/pitch handling (`amdgpu`, `i915`, `vc4`, `simpledrm`, etc.) and `/dev/fb0` fallback.
+  - **Instant Hot Rotation** (`0° / 90° / 180° / 270° / Auto`) and **Brightness / Scheduled Night Dimming** with zero restart.
+  - **60 FPS Hardware-Vsynced Cross-Fade** transitions between scenes.
+  - **Live Framebuffer Mirror** (`/api/display/screenshot`) directly in the WebUI.
+- **Unified Netdata Telemetry & Expression Engine**:
+  - Chronological (`options=flip`), null-safe aligned time-series parsing + backward non-null scan for slow hardware sensors (`drivetemp`, `lm-sensors`).
+  - Automatic Netdata dimension `id ↔ name` resolution (fixes `InOctets`/`received`, `in`/`reads`, `size`/`arcsz`, etc.).
+  - Automatic unit formatting driven by Netdata's native `units` metadata (`%`, `MiB`/`GiB`, `KiB/s`, `Mbps`/`Gbps`, `°C`, `W`, `RPM`, `MHz`, uptime duration) + `abs_values` support for signed TX/write metrics.
+  - Composite dimension expressions (`expr-lang`) with math helpers (`abs`, `min`, `max`, `round`, `floor`, `ceil`, `clamp`, `sqrt`) and multi-line `"Label: expr"` support.
+- **Modern Studio WebUI**:
+  - Visual drag-and-drop & 8-edge resize editor with Undo/Redo, keyboard shortcuts, smart chart auto-binding, live Go-evaluated draft previews, 5 curated dark telemetry themes, and 1-click presets.
+  - Bilingual UI (**中文 / English**).
 
 ---
 
-## Repository layout (brief)
+## Docker Deployment (Recommended)
 
-| Path | Role |
-|------|------|
-| `cmd/naspanel` | Main binary |
-| `internal/raypanel` | DRM render loop, widgets, metrics polling |
-| `internal/server` | Gin + embedded SPA |
-| `webui/` | React (Vite) editor |
-| `configs/` | Default `layout.json` / `nodes.json` location |
-
----
-
-## License
-
-**MIT License** — this project is released under the MIT license.
-
----
-
-# NasPanel
-
-[English](#naspanel) | **中文**
-
-面向 **家庭 NAS / 实验室** 的轻量 **无 X11、DRM 直连** **Linux 状态显示面板**：在 **显示器** 上呈现状态界面，经 KMS/DRM 输出，无需完整图形桌面；内置 **浏览器编排界面**，用于布局、场景与数据源配置。
-
----
-
-## 功能概览
-
-- **直连显示**：基于 [Raylib](https://www.raylib.com/) 的 **DRM/KMS** 渲染（构建时使用 `-tags drm`）。
-- **数据源**：在 `configs/nodes.json` 中配置多个后端；组件绑定 chart 与维度（**目前仅支持 Netdata API**，见 `configs/nodes.json`）。
-- **组件类型**：文本、仪表盘、折线图、进度条、柱状分布。
-- **多场景**：支持轮播间隔与渐变切换。
-- **Web 界面**（嵌入二进制）：可视化编排、设置（画布/旋转/轮播）、数据源探测、中 / 英界面。
-- **HTTP API**：Gin 提供 SPA 与布局、节点等 REST；可关闭 HTTP 仅保留 DRM。
-- **运维向能力**：可选的 TTY / 虚拟控制台与 `chvt` 等逻辑，便于与设备控制台共存——详见源码与环境变量。
-
----
-
-## 使用说明
-
-### 依赖
-
-- **Go** 1.22+（见 `go.mod`）
-- **Node.js** + **npm**（仅构建 Web UI）
-- 带 **DRM** 的 **Linux**，并安装 **CGO** 与 Raylib **DRM** 所需头文件/库（见 `build.sh` 注释）
-- 至少一个可在本机访问的 **监控数据 HTTP 端点**（**目前仅支持 Netdata API**，见 `configs/nodes.json`）
-
-### 构建
+1. Prepare your config directory (keep secrets/API keys outside git):
 
 ```bash
-./build.sh
+mkdir -p ./configs
+cp configs/nodes.example.json ./configs/nodes.json
+# Edit ./configs/nodes.json to point to your Netdata endpoint(s)
 ```
 
-等价于先构建前端，再执行：
+2. Review `docker-compose.yml` (adjust macvlan network / static IP or switch to `ports: ["8090:8090"]`) and start:
 
 ```bash
-CGO_ENABLED=1 go build -tags drm -trimpath -o naspanel ./cmd/naspanel
+docker compose up -d --build
 ```
 
-若已有 `internal/server/webui-dist`，可跳过前端：
-
-```bash
-SKIP_WEBUI=1 ./build.sh
-```
-
-### 运行
-
-```bash
-./naspanel
-```
-
-- 浏览器打开 **`http://<主机>:8090/`**（默认监听 `:8090`）。
-- 布局文件：**`configs/layout.json`**（可用 `NASPANEL_LAYOUT_PATH` 覆盖）。
-- 节点文件：**`configs/nodes.json`**（可用 `NASPANEL_NODES_PATH` 覆盖）。
-
-### 中文显示
-
-默认字库对中文不友好，标题等会出现方块或问号。请指定含中文的字体，例如：
-
-```bash
-export NASPANEL_FONT=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
-```
-
-更多环境变量说明见 **`docs/naspanel-run.md`**。
+3. Open **`http://<container-ip>:8090/`** in your browser to customize scenes, rotate the screen, or adjust brightness.
 
 ---
 
-## 目录结构（摘要）
+## Environment Variables
 
-| 路径 | 说明 |
-|------|------|
-| `cmd/naspanel` | 主程序入口 |
-| `internal/raypanel` | DRM 主循环、组件绘制、数据轮询 |
-| `internal/server` | Gin 与嵌入的前端资源 |
-| `webui/` | React（Vite）编排器 |
-| `configs/` | 默认 `layout.json`、`nodes.json` |
+| Variable | Default | Description |
+|---|---|---|
+| `NASPANEL_HTTP_ADDR` | `:8090` | HTTP listen address for WebUI, API & SSE stream |
+| `NASPANEL_LAYOUT_PATH` | `configs/layout.json` | Layout configuration JSON file |
+| `NASPANEL_NODES_PATH` | `configs/nodes.json` | Netdata data source nodes JSON file |
+| `NASPANEL_DRM_DEVICE` | auto (`/dev/dri/card0`) | Override DRM card device path |
+| `NASPANEL_DRM_CONNECTOR` | auto (first connected) | Override connector name (e.g. `HDMI-A-1`) |
+| `NASPANEL_DRM_DISABLE` | `0` | Set `1` to run in virtual preview mode without DRM |
+| `NASPANEL_ROTATE` | *(from layout)* | Hard-override rotation (`0`, `90`, `180`, `270`) |
+| `NASPANEL_CHROMIUM_BIN` | auto | Path to Chromium binary |
+| `NASPANEL_REFRESH_MS` | `1000` | Default telemetry & capture refresh period (ms) |
+| `TZ` | `Asia/Shanghai` | Timezone for clock widget & night mode schedule |
 
 ---
+
+# NasPanel Pro (中文)
+
+[English](#naspanel-pro) | **中文**
+
+面向 **家庭 NAS / TrueNAS / Homelab** 副屏（如 8.8 寸 / 7.9 寸 `480×1280` / `1280×480` 长条副屏）打造的 **现代化、100% 所见即所得** 无桌面直连 **Linux DRM/KMS** 性能监控面板。
+
+## 核心特性
+
+- **真正 100% 所见即所得（WYSIWYG）**：Web 编排画布、`/display` 预览页与物理 HDMI/DRM 屏幕共享同一套 React + SVG 渲染引擎（`<PanelCanvas />`），由内置 Headless Chromium CDP 渲染并直出物理帧缓冲，字体、间距、图表、配色完全像素级一致。
+- **纯 Go 直连 DRM/KMS 渲染输出（零 CGO / 零 Raylib / 零 X11/Wayland）**：
+  - 直接操作 `/dev/dri/card0` 双缓冲 `XRGB8888` Dumb Buffer（完整适配 `amdgpu`/`i915`/`vc4` 等硬件行对齐 pitch），并支持 `/dev/fb0` 自动回退。
+  - **热生效旋转（0° / 90° / 180° / 270° / Auto）** 与 **亮度调节 / 夜间定时调暗**，无需重启容器。
+  - **60 FPS 硬件垂直同步渐变切屏**，支持 WebUI 实时查看物理屏幕帧缓冲镜像。
+- **统一 Netdata 采集与公式引擎**：
+  - 统一 `options=flip` 时序拉取 + 慢速传感器（如硬盘温度 `drivetemp`）回溯取最新有效值 + `id ↔ name` 维度自动映射。
+  - 自动识别 Netdata 原生单位（`%`、`MiB`/`GiB`、`KiB/s`、`Mbps`/`Gbps`、`°C`、`W`、`RPM`、`MHz`、运行时长），支持负值取绝对值（修正上传/写入负号）。
+  - 支持多维度曲线、柱状图与复合公式（内置 `abs` / `min` / `max` / `round` / `clamp` 等函数及 `标签: 公式` 语法）。
+- **现代化 Studio WebUI**：拖拽与 8 边缩放、撤销/重做、快捷键、指标自动绑定维度、5 套高对比暗黑主题、一键模板、双语切换。
+
+## 快速部署（Docker Compose）
+
+1. 在宿主机挂载目录准备配置（注意：`configs/nodes.json` 与 `configs/layout.json` 已加入 `.gitignore`，不会提交至 Git）：
+2. 按需修改 `docker-compose.yml` 中的 macvlan 网络名与 IP，运行：
+
+```bash
+docker compose up -d --build
+```
+
+3. 浏览器打开 **`http://<容器IP>:8090/`** 即可在线编排布局、实时预览并热调屏幕方向与亮度。
 
 ## 开源许可
 
-本项目采用 **MIT许可** 。
+MIT License

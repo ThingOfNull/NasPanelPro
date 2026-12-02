@@ -1,51 +1,66 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api'
-import type { NetdataNode, ProbeResult } from '../types'
 import { useAppStore } from '../store/appStore'
+import type { NetdataNode, ProbeResult } from '../types'
 
-function StatusIcon({ r, tOnline, tOffline }: { r?: ProbeResult; tOnline: string; tOffline: string }) {
-  if (!r) {
-    return <span className="text-zinc-500">—</span>
-  }
+function StatusBadge({
+  r,
+  tOnline,
+  tOffline,
+}: {
+  r?: ProbeResult
+  tOnline: string
+  tOffline: string
+}) {
+  if (!r) return <span className="text-slate-600 text-xs">—</span>
   if (r.ok) {
+    const detail = [r.hostname, r.version, `${r.chart_count} charts`].filter(Boolean).join(' · ')
     return (
-      <span className="text-emerald-400" title={`${r.version} · ${r.chart_count} charts`}>
-        ● {tOnline}
-      </span>
+      <div className="text-xs">
+        <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+          {tOnline}
+        </span>
+        <div className="text-[10px] text-slate-400 font-telemetry truncate max-w-[180px]" title={detail}>
+          {detail}
+        </div>
+      </div>
     )
   }
   return (
-    <span className="text-red-400" title={r.error}>
-      ● {tOffline}
-    </span>
+    <div className="text-xs">
+      <span className="inline-flex items-center gap-1 text-rose-400 font-medium">
+        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+        {tOffline}
+      </span>
+      {r.error && (
+        <div className="text-[10px] text-rose-400/80 truncate max-w-[180px]" title={r.error}>
+          {r.error}
+        </div>
+      )}
+    </div>
   )
 }
 
 export default function DataSourcesSection() {
   const { t } = useTranslation()
-  const { nodes, setNodes, loadNodes, setStatus, renameNodeId } = useAppStore()
+  const { nodes, setNodes, renameNodeId } = useAppStore()
   const [probe, setProbe] = useState<Record<string, ProbeResult>>({})
   const [busy, setBusy] = useState<string | null>(null)
 
-  useEffect(() => {
-    loadNodes().catch((e) => setStatus(String(e)))
-  }, [loadNodes, setStatus])
-
   const update = (i: number, patch: Partial<NetdataNode>) => {
-    // 节点 ID 变更时，同步更新 layout 中所有引用该旧 ID 的 widget。
     if ('id' in patch && patch.id !== nodes[i].id) {
       renameNodeId(nodes[i].id, patch.id ?? '')
     }
-    const next = nodes.map((n, j) => (j === i ? { ...n, ...patch } : n))
-    setNodes(next)
+    setNodes(nodes.map((n, j) => (j === i ? { ...n, ...patch } : n)))
   }
 
   const add = () => {
     setNodes([
       ...nodes,
       {
-        id: `n${Date.now()}`,
+        id: `node-${Date.now().toString(36)}`,
         name: t('dataSources.newNodeName'),
         host: '127.0.0.1',
         port: 19999,
@@ -54,9 +69,7 @@ export default function DataSourcesSection() {
     ])
   }
 
-  const remove = (i: number) => {
-    setNodes(nodes.filter((_, j) => j !== i))
-  }
+  const remove = (i: number) => setNodes(nodes.filter((_, j) => j !== i))
 
   const testOne = async (n: NetdataNode) => {
     setBusy(n.id)
@@ -78,67 +91,66 @@ export default function DataSourcesSection() {
     }
   }
 
-  return (
-    <section className="space-y-4 border border-zinc-800 rounded-lg p-4">
-      <div>
-        <h2 className="text-lg font-semibold text-zinc-100">{t('dataSources.title')}</h2>
-        <p className="text-sm text-zinc-500 mt-1">{t('dataSources.intro')}</p>
-      </div>
+  const inputCls = 'w-full bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-xs text-slate-100'
 
-      <div className="flex gap-2">
+  return (
+    <section className="space-y-4 border border-slate-800/90 rounded-2xl p-5 bg-slate-950/70">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-100">{t('dataSources.title')}</h2>
+          <p className="text-xs text-slate-500 mt-0.5">{t('dataSources.intro')}</p>
+        </div>
         <button
           type="button"
           onClick={add}
-          className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 text-sm"
+          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white"
         >
-          {t('dataSources.addNode')}
+          + {t('dataSources.addNode')}
         </button>
       </div>
 
-      <div className="overflow-x-auto border border-zinc-800 rounded-lg">
-        <table className="w-full text-sm">
-          <thead className="bg-zinc-900 text-zinc-400">
+      <div className="overflow-x-auto border border-slate-800/80 rounded-xl">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-900/80 text-slate-400">
             <tr>
-              <th className="text-left p-2">{t('dataSources.colId')}</th>
-              <th className="text-left p-2">{t('dataSources.colName')}</th>
-              <th className="text-left p-2">{t('dataSources.colHost')}</th>
-              <th className="text-left p-2">{t('dataSources.colPort')}</th>
-              <th className="text-center p-2 w-20" title={t('dataSources.colTlsTitle')}>
-                {t('dataSources.colTls')}
-              </th>
-              <th className="text-left p-2">{t('dataSources.colApiKey')}</th>
-              <th className="text-left p-2">{t('dataSources.colStatus')}</th>
-              <th className="p-2">{t('dataSources.colActions')}</th>
+              <th className="text-left p-2.5">{t('dataSources.colId')}</th>
+              <th className="text-left p-2.5">{t('dataSources.colName')}</th>
+              <th className="text-left p-2.5">{t('dataSources.colHost')}</th>
+              <th className="text-left p-2.5 w-24">{t('dataSources.colPort')}</th>
+              <th className="text-center p-2.5 w-16">{t('dataSources.colTls')}</th>
+              <th className="text-left p-2.5">{t('dataSources.colApiKey')}</th>
+              <th className="text-left p-2.5">{t('dataSources.colStatus')}</th>
+              <th className="p-2.5">{t('dataSources.colActions')}</th>
             </tr>
           </thead>
           <tbody>
             {nodes.map((n, i) => (
-              <tr key={n.id || i} className="border-t border-zinc-800">
+              <tr key={n.id || i} className="border-t border-slate-800/80">
                 <td className="p-2">
                   <input
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
+                    className={`${inputCls} font-mono`}
                     value={n.id}
                     onChange={(e) => update(i, { id: e.target.value })}
                   />
                 </td>
                 <td className="p-2">
                   <input
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
+                    className={inputCls}
                     value={n.name}
                     onChange={(e) => update(i, { name: e.target.value })}
                   />
                 </td>
                 <td className="p-2">
                   <input
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
+                    className={`${inputCls} font-mono`}
                     value={n.host}
                     onChange={(e) => update(i, { host: e.target.value })}
                   />
                 </td>
-                <td className="p-2 w-24">
+                <td className="p-2">
                   <input
                     type="number"
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
+                    className={`${inputCls} font-telemetry`}
                     value={n.port || 0}
                     onChange={(e) => update(i, { port: parseInt(e.target.value, 10) || 0 })}
                   />
@@ -153,34 +165,34 @@ export default function DataSourcesSection() {
                 </td>
                 <td className="p-2">
                   <input
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1"
                     type="password"
                     autoComplete="off"
+                    className={inputCls}
                     value={n.api_key ?? ''}
-                    onChange={(e) => update(i, { api_key: e.target.value })}
                     placeholder={t('dataSources.apiKeyPlaceholder')}
+                    onChange={(e) => update(i, { api_key: e.target.value })}
                   />
                 </td>
-                <td className="p-2 whitespace-nowrap">
-                  <StatusIcon
+                <td className="p-2">
+                  <StatusBadge
                     r={probe[n.id]}
                     tOnline={t('dataSources.online')}
                     tOffline={t('dataSources.offline')}
                   />
                 </td>
-                <td className="p-2 whitespace-nowrap space-x-1">
+                <td className="p-2 whitespace-nowrap space-x-1.5">
                   <button
                     type="button"
                     disabled={busy === n.id}
-                    className="px-2 py-1 rounded bg-sky-800 hover:bg-sky-700 text-xs disabled:opacity-50"
                     onClick={() => testOne(n)}
+                    className="px-2.5 py-1 rounded-md bg-sky-900/70 hover:bg-sky-800 text-sky-200 disabled:opacity-50"
                   >
                     {t('dataSources.test')}
                   </button>
                   <button
                     type="button"
-                    className="px-2 py-1 rounded bg-red-900/60 hover:bg-red-800 text-xs"
                     onClick={() => remove(i)}
+                    className="px-2.5 py-1 rounded-md bg-rose-950/70 hover:bg-rose-900/80 text-rose-300"
                   >
                     {t('dataSources.delete')}
                   </button>

@@ -1,0 +1,10 @@
+.git
+.cursor
+.codebuddy
+webui/node_modules
+internal/server/webui-dist
+configs/layout.json
+configs/nodes.json
+naspanel
+*.exe
+*.log

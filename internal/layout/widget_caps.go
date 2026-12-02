@@ -1,11 +1,11 @@
 package layout
 
-// WidgetAllowsMultiDims 是否允许 dimensions 中多个维度（英文逗号分隔）。
+// WidgetAllowsMultiDims reports whether a widget type accepts multiple Netdata dimensions.
 func WidgetAllowsMultiDims(t WidgetType) bool {
-	return t == WidgetHistogram
+	return t == WidgetHistogram || t == WidgetLine
 }
 
-// WidgetAllowsMultiExpr 是否允许 value_expr 多行（复合模式下多条表达式）。
+// WidgetAllowsMultiExpr reports whether a widget type accepts multi-line expressions.
 func WidgetAllowsMultiExpr(t WidgetType) bool {
-	return t == WidgetHistogram
+	return t == WidgetHistogram || t == WidgetLine
 }

@@ -1,100 +1,65 @@
-import type { LayoutConfig, Widget } from './types';
-import { widgetAllowsMultiDims, widgetAllowsMultiExpr } from './widgetCaps';
-import { nonEmptyExprLines } from './metricexpr';
+import type { LayoutConfig, Widget } from './types'
+import { widgetAllowsMultiDims, widgetAllowsMultiExpr } from './widgetCaps'
 
-function widgetHasDimensionList(w: Widget): boolean {
-  return (w.dimensions ?? []).some((d) => d.trim() !== '');
+export function nonEmptyExprLines(s?: string): string[] {
+  if (!s) return []
+  return s
+    .split('\n')
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0)
 }
 
-function widgetDimensionCount(w: Widget): number {
-  return (w.dimensions ?? []).filter((d) => d.trim() !== '').length;
+function cleanDims(w: Widget): string[] {
+  return (w.dimensions ?? []).map((d) => d.trim()).filter(Boolean)
 }
 
-/** 保存前校验（与 Go validateWidget 对齐）；通过返回 null，否则返回错误文案（可直接 setStatus） */
-export function validateLayoutConfig(c: LayoutConfig): string | null {
-  for (let si = 0; si < c.scenes.length; si++) {
-    const sc = c.scenes[si];
+export function validateLayoutConfig(layout: LayoutConfig): string | null {
+  if (!layout.scenes || layout.scenes.length === 0) {
+    return '布局至少需要 1 个场景 / Layout must contain at least one scene'
+  }
+  for (let si = 0; si < layout.scenes.length; si++) {
+    const sc = layout.scenes[si]
+    if (!sc.id?.trim()) {
+      return `场景 #${si + 1} 缺少 ID`
+    }
     for (let wi = 0; wi < sc.widgets.length; wi++) {
-      const err = validateWidget(sc.widgets[wi]);
-      if (err) {
-        return `${sc.name || sc.id} · widget[${wi}]: ${err}`;
+      const w = sc.widgets[wi]
+      const loc = `${sc.name || sc.id} · 组件 #${wi + 1} (${w.label || w.type})`
+      if (w.w <= 0 || w.h <= 0) {
+        return `${loc}: 宽高必须大于 0`
       }
-    }
-  }
-  return null;
-}
+      if (w.type === 'clock') continue
 
-function validateWidget(w: Widget): string | null {
-  const t = w.type;
-  if (!t) {
-    return 'empty widget type';
-  }
-  const okType =
-    t === 'text' ||
-    t === 'gauge' ||
-    t === 'line' ||
-    t === 'progress' ||
-    t === 'histogram';
-  if (!okType) {
-    return `unknown widget type ${t}`;
-  }
-  if (w.w <= 0 || w.h <= 0) {
-    return 'widget w/h must be positive';
-  }
+      const chartId = (w.chart_id ?? '').trim()
+      const composite = !!w.composite_dims_expr
+      const dims = cleanDims(w)
+      const lines = nonEmptyExprLines(w.value_expr)
 
-  const composite = !!w.composite_dims_expr;
-  const hasDims = widgetHasDimensionList(w);
-  const veTrim = (w.value_expr ?? '').trim();
-  const lines = nonEmptyExprLines(w.value_expr ?? '');
-
-  if (composite && hasDims) {
-    return 'composite_dims_expr requires empty dimensions';
-  }
-  if (!composite && veTrim !== '') {
-    return 'value_expr is only allowed when composite_dims_expr is true';
-  }
-  if (!composite && widgetDimensionCount(w) > 1 && !widgetAllowsMultiDims(t)) {
-    return `type ${t} allows only one dimension`;
-  }
-  if (composite) {
-    if (lines.length === 0) {
-      return 'composite_dims_expr requires at least one non-empty expression line';
-    }
-    if (!widgetAllowsMultiExpr(t) && lines.length > 1) {
-      return `type ${t} allows only one expression line`;
-    }
-    // 语法由后端强校验；前端可再试 parse
-  }
-
-  const chartTypes = t === 'gauge' || t === 'line' || t === 'progress' || t === 'histogram';
-  if (chartTypes) {
-    if (!(w.chart_id ?? '').trim()) {
-      return `type ${t} requires chart_id`;
-    }
-    if (composite) {
-      if (lines.length === 0) {
-        return `type ${t} requires value_expr when composite_dims_expr is set`;
+      if (composite && dims.length > 0) {
+        return `${loc}: 复合表达式模式下 dimensions 必须为空`
       }
-    } else {
-      if (!hasDims) {
-        return `type ${t} requires dimensions when not using composite_dims_expr`;
+      if (!composite && lines.length > 0) {
+        return `${loc}: 非复合模式下 value_expr 必须为空`
+      }
+      if (!composite && dims.length > 1 && !widgetAllowsMultiDims(w.type)) {
+        return `${loc}: ${w.type} 仅支持单维度，如需组合请开启复合表达式`
+      }
+      if (composite && lines.length > 1 && !widgetAllowsMultiExpr(w.type)) {
+        return `${loc}: ${w.type} 仅支持单行表达式`
+      }
+      const needsChart = w.type !== 'text' || chartId !== ''
+      if (needsChart) {
+        if (!chartId) {
+          return `${loc}: 需要绑定 chart_id`
+        }
+        if (composite && lines.length === 0) {
+          return `${loc}: 复合表达式模式下需要填写表达式`
+        }
+        if (!composite && dims.length === 0) {
+          return `${loc}: 需要至少选择一个 dimension`
+        }
       }
     }
   }
-  if (t === 'text' && (w.chart_id ?? '').trim()) {
-    if (composite) {
-      if (lines.length === 0) {
-        return 'text with chart_id requires value_expr when composite_dims_expr is set';
-      }
-    } else {
-      if (!hasDims) {
-        return 'text with chart_id requires dimensions when not using composite_dims_expr';
-      }
-    }
-  }
-  const g = w.gauge_arc_degrees ?? 0;
-  if (g !== 0 && g !== 180 && g !== 270) {
-    return 'gauge_arc_degrees must be 180 or 270';
-  }
-  return null;
+  return null
 }

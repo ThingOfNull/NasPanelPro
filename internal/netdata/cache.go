@@ -9,13 +9,23 @@ import (
 	"time"
 )
 
-// ChartMeta 供搜索与 API 列表返回的轻量字段。
+// ChartMeta is a lightweight summary returned by search endpoints.
 type ChartMeta struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
+	Units string `json:"units"`
 }
 
-// ChartCache 进程内 charts 元数据缓存（发现-订阅模型）。
+// ChartDiscoveryRow provides chart metadata for fast WebUI discovery and filtering.
+type ChartDiscoveryRow struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Family  string `json:"family"`
+	Context string `json:"context"`
+	Units   string `json:"units"`
+}
+
+// ChartCache caches /api/v1/charts metadata for a single Netdata endpoint.
 type ChartCache struct {
 	Client *Client
 	TTL    time.Duration
@@ -40,7 +50,7 @@ func (cc *ChartCache) ttl() time.Duration {
 	return cc.TTL
 }
 
-// SetClient 更新下游 Netdata 客户端；URL 或密钥变化时清空 charts 缓存。
+// SetClient updates the underlying client and invalidates cache if endpoint changed.
 func (cc *ChartCache) SetClient(c *Client) {
 	if cc == nil {
 		return
@@ -55,11 +65,9 @@ func (cc *ChartCache) SetClient(c *Client) {
 		cc.fetchedAt = time.Time{}
 		return
 	}
-	changed := old == nil
-	if !changed {
-		changed = strings.TrimSpace(old.BaseURL) != strings.TrimSpace(c.BaseURL) ||
-			strings.TrimSpace(old.APIKey) != strings.TrimSpace(c.APIKey)
-	}
+	changed := old == nil ||
+		strings.TrimSpace(old.BaseURL) != strings.TrimSpace(c.BaseURL) ||
+		strings.TrimSpace(old.APIKey) != strings.TrimSpace(c.APIKey)
 	if changed {
 		cc.charts = nil
 		cc.fetchErr = nil
@@ -67,7 +75,7 @@ func (cc *ChartCache) SetClient(c *Client) {
 	}
 }
 
-// Refresh 强制拉取 /api/v1/charts。
+// Refresh forces a fetch of /api/v1/charts.
 func (cc *ChartCache) Refresh(ctx context.Context) error {
 	c := cc.client()
 	charts, err := c.FetchCharts(ctx)
@@ -85,9 +93,8 @@ func (cc *ChartCache) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// Charts 返回缓存；若过期或空则 Refresh（ctx 可为 context.Background）。
+// Charts returns cached chart definitions, refreshing when empty or expired.
 func (cc *ChartCache) Charts(ctx context.Context) (map[string]ChartDef, error) {
-	// 第一次加读锁：判断是否 stale，不 stale 时在持锁状态下直接返回，避免 TOCTOU。
 	cc.mu.RLock()
 	stale := cc.charts == nil || time.Since(cc.fetchedAt) > cc.ttl()
 	if !stale && cc.fetchErr == nil {
@@ -95,18 +102,13 @@ func (cc *ChartCache) Charts(ctx context.Context) (map[string]ChartDef, error) {
 		cc.mu.RUnlock()
 		return charts, nil
 	}
-	err := cc.fetchErr
 	cc.mu.RUnlock()
 
-	// 需要刷新。
 	if refreshErr := cc.Refresh(ctx); refreshErr != nil {
 		cc.mu.RLock()
 		defer cc.mu.RUnlock()
 		if cc.charts != nil {
 			return cc.charts, nil
-		}
-		if err != nil {
-			return nil, err
 		}
 		return nil, refreshErr
 	}
@@ -115,14 +117,14 @@ func (cc *ChartCache) Charts(ctx context.Context) (map[string]ChartDef, error) {
 	return cc.charts, nil
 }
 
-// SearchCharts 按 id / title 子串过滤（大小写不敏感），最多 limit 条（<=0 则 50）。
+// SearchCharts filters charts by ID, title, or family substring.
 func (cc *ChartCache) SearchCharts(ctx context.Context, query string, limit int) ([]ChartMeta, error) {
 	all, err := cc.Charts(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 {
-		limit = 50
+		limit = 80
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []ChartMeta
@@ -132,11 +134,13 @@ func (cc *ChartCache) SearchCharts(ctx context.Context, query string, limit int)
 			title = ch.Name
 		}
 		if q != "" {
-			if !strings.Contains(strings.ToLower(id), q) && !strings.Contains(strings.ToLower(title), q) {
+			if !strings.Contains(strings.ToLower(id), q) &&
+				!strings.Contains(strings.ToLower(title), q) &&
+				!strings.Contains(strings.ToLower(ch.Family), q) {
 				continue
 			}
 		}
-		out = append(out, ChartMeta{ID: id, Title: title})
+		out = append(out, ChartMeta{ID: id, Title: title, Units: ch.Units})
 		if len(out) >= limit {
 			break
 		}
@@ -145,15 +149,7 @@ func (cc *ChartCache) SearchCharts(ctx context.Context, query string, limit int)
 	return out, nil
 }
 
-// ChartDiscoveryRow 供 WebUI Worker 全量索引（category ≈ family）。
-type ChartDiscoveryRow struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Family  string `json:"family"`
-	Context string `json:"context"`
-}
-
-// ListChartDiscovery 返回全部 chart 元数据行（可能上万条）。
+// ListChartDiscovery returns all chart discovery rows sorted by ID.
 func (cc *ChartCache) ListChartDiscovery(ctx context.Context) ([]ChartDiscoveryRow, error) {
 	all, err := cc.Charts(ctx)
 	if err != nil {
@@ -170,13 +166,14 @@ func (cc *ChartCache) ListChartDiscovery(ctx context.Context) ([]ChartDiscoveryR
 			Title:   title,
 			Family:  ch.Family,
 			Context: ch.Context,
+			Units:   ch.Units,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-// ChartByID 从缓存取单图定义。
+// ChartByID fetches a single chart definition from the cache.
 func (cc *ChartCache) ChartByID(ctx context.Context, id string) (*ChartDef, error) {
 	all, err := cc.Charts(ctx)
 	if err != nil {
@@ -187,4 +184,38 @@ func (cc *ChartCache) ChartByID(ctx context.Context, id string) (*ChartDef, erro
 		return nil, fmt.Errorf("chart not found: %s", id)
 	}
 	return &ch, nil
+}
+
+// CachePool manages per-endpoint ChartCache instances with shared TTL.
+type CachePool struct {
+	TTL    time.Duration
+	mu     sync.Mutex
+	caches map[string]*ChartCache
+}
+
+// NewCachePool constructs a multi-node chart cache pool.
+func NewCachePool(ttl time.Duration) *CachePool {
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	return &CachePool{
+		TTL:    ttl,
+		caches: make(map[string]*ChartCache),
+	}
+}
+
+// For returns a cached ChartCache for the given Netdata baseURL and apiKey.
+func (p *CachePool) For(baseURL, apiKey string) *ChartCache {
+	key := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "\x00" + strings.TrimSpace(apiKey)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if cc, ok := p.caches[key]; ok {
+		return cc
+	}
+	cc := &ChartCache{
+		Client: &Client{BaseURL: strings.TrimSpace(baseURL), APIKey: apiKey},
+		TTL:    p.TTL,
+	}
+	p.caches[key] = cc
+	return cc
 }

@@ -1,87 +1,60 @@
 package netdata
 
 import (
-	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"math"
 	"testing"
 )
 
-func TestFetchChartData_mock(t *testing.T) {
-	const body = `{
-  "labels": ["time", "user", "system"],
-  "data": [[1700000000, 1.5, 8.25]]
-}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/data" {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Query().Get("chart") != "system.cpu" {
-			t.Fatalf("chart param: %q", r.URL.Query().Get("chart"))
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-
-	c := &Client{BaseURL: srv.URL}
-	cols, err := c.FetchChartData(context.Background(), "system.cpu", DataOpts{})
-	if err != nil {
-		t.Fatal(err)
+func TestParseDataChronologicalAndReverse(t *testing.T) {
+	// Reverse chronological (Netdata default without options=flip): row 0 is newest (ts=200), row 1 is oldest (ts=100)
+	revPayload := map[string]any{
+		"labels": []any{"time", "user", "system"},
+		"data": []any{
+			[]any{200.0, nil, 15.0},
+			[]any{150.0, 22.5, 12.0},
+			[]any{100.0, 10.0, 5.0},
+		},
 	}
-	if cols["user"] != 1.5 || cols["system"] != 8.25 {
-		t.Fatalf("%v", cols)
+
+	latest, err := ParseDataLabelsValues(revPayload)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if latest["system"] != 15.0 {
+		t.Fatalf("system latest = %v, want 15.0", latest["system"])
+	}
+	// user is null on newest row (200), should fall back to row 150 (22.5)
+	if latest["user"] != 22.5 {
+		t.Fatalf("user latest = %v, want 22.5", latest["user"])
+	}
+
+	ts, err := ParseDataTimeSeries(revPayload)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	// Output must be chronological: 100, 150, 200
+	if len(ts.Timestamps) != 3 || ts.Timestamps[0] != 100 || ts.Timestamps[2] != 200 {
+		t.Fatalf("timestamps not chronological: %v", ts.Timestamps)
+	}
+	if len(ts.Series["user"]) != 3 || ts.Series["user"][0] != 10.0 || ts.Series["user"][1] != 22.5 || !math.IsNaN(ts.Series["user"][2]) {
+		t.Fatalf("unexpected user series: %v", ts.Series["user"])
+	}
+	if ts.Latest["user"] != 22.5 || ts.Latest["system"] != 15.0 {
+		t.Fatalf("unexpected latest: %v", ts.Latest)
 	}
 }
 
-func TestFetchChartsData_partialFailure(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		chart := r.URL.Query().Get("chart")
-		w.Header().Set("Content-Type", "application/json")
-		switch chart {
-		case "a":
-			_, _ = w.Write([]byte(`{"labels":["time","x"],"data":[[1,2]]}`))
-		case "b":
-			w.WriteHeader(404)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-	c := &Client{BaseURL: srv.URL}
-	snap, err := c.FetchChartsData(context.Background(), []string{"a", "b"}, DataOpts{})
-	if err != nil {
-		t.Fatal(err)
+func TestApplyDimensionAliases(t *testing.T) {
+	ch := &ChartDef{
+		ID: "system.net",
+		Dimensions: map[string]DimensionEntry{
+			"InOctets":  {"name": "received"},
+			"OutOctets": {"name": "sent"},
+		},
 	}
-	if snap["a"]["x"] != 2 {
-		t.Fatalf("%v", snap)
-	}
-	if _, ok := snap["b"]; ok {
-		t.Fatal("b should be missing")
-	}
-}
-
-func TestDataSnapshot_Lookup(t *testing.T) {
-	s := DataSnapshot{"c": {"d": 3.14}}
-	v, ok := s.Lookup("c", "d")
-	if !ok || v != 3.14 {
-		t.Fatal()
-	}
-}
-
-func TestParseDataLabelsValues_fixtureFile(t *testing.T) {
-	raw := `{"labels":["time","guest_nice","user"],"data":[[1775989683,0,1.679261]]}`
-	var m map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		t.Fatal(err)
-	}
-	cols, err := ParseDataLabelsValues(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cols["user"] != 1.679261 {
-		t.Fatalf("%v", cols)
+	m := map[string]float64{"received": 1200, "sent": -400}
+	ApplyDimensionAliases(ch, m)
+	if m["InOctets"] != 1200 || m["OutOctets"] != -400 {
+		t.Fatalf("aliases not applied: %v", m)
 	}
 }

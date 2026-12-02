@@ -1,4 +1,4 @@
-// Package layout 定义 WebUI 导出与渲染器共用的 config.json / layout.json 结构。
+// Package layout defines the shared dashboard layout schema for the renderer, API, and WebUI.
 package layout
 
 import (
@@ -8,108 +8,121 @@ import (
 	"os"
 	"strings"
 
+	"naspanel/internal/core"
 	"naspanel/internal/metricexpr"
 )
 
-// LayoutSettings 与 WebUI PRD `settings` 块对应（可嵌在 layout.json）。
+// LayoutSettings mirrors legacy nested settings blocks for backwards compatibility.
 type LayoutSettings struct {
 	Width    int `json:"width"`
 	Height   int `json:"height"`
-	Rotation int `json:"rotation"` // 0/90/180/270，供渲染；改后需重启进程方可靠生效
+	Rotation int `json:"rotation"`
 }
 
-// LayoutConfig 全局布局与场景列表。
+// NightModeConfig dims the physical display during scheduled night hours.
+type NightModeConfig struct {
+	Enabled    bool `json:"enabled"`
+	StartHour  int  `json:"start_hour"` // 0-23, default 23
+	EndHour    int  `json:"end_hour"`   // 0-23, default 7
+	Brightness int  `json:"brightness"` // 5-100, default 30
+}
+
+// LayoutConfig is the root configuration persisted to configs/layout.json.
 type LayoutConfig struct {
-	Version            int     `json:"version"`
-	ScreenWidth        int     `json:"screen_width"`
-	ScreenHeight       int     `json:"screen_height"`
-	SwitchIntervalSecs float64 `json:"switch_interval_secs"`
-	Scenes             []Scene `json:"scenes"`
-	// Settings PRD 嵌套块；载入后会合并到 Screen* / LayoutRotation
-	Settings *LayoutSettings `json:"settings,omitempty"`
-	// LayoutRotation 逻辑画布旋转（度）；可由 settings.rotation 写入
-	LayoutRotation int `json:"layout_rotation,omitempty"`
+	Version            int              `json:"version"`
+	ScreenWidth        int              `json:"screen_width"`
+	ScreenHeight       int              `json:"screen_height"`
+	SwitchIntervalSecs float64          `json:"switch_interval_secs"`
+	Scenes             []Scene          `json:"scenes"`
+	Settings           *LayoutSettings  `json:"settings,omitempty"`
+	LayoutRotation     int              `json:"layout_rotation"`
+	AutoRotate         *bool            `json:"auto_rotate,omitempty"`
+	Theme              string           `json:"theme,omitempty"`       // obsidian | midnight | emerald | amber | oled
+	Brightness         int              `json:"brightness,omitempty"`  // 10-100, 0 means 100
+	NightMode          *NightModeConfig `json:"night_mode,omitempty"`
+	RefreshMS          int              `json:"refresh_ms,omitempty"`  // 250-10000, default 1000
+	Transition         string           `json:"transition,omitempty"`  // fade | none
 }
 
-// Scene 单屏场景（轮播项）。
+// Scene represents a single screen in the rotation carousel.
 type Scene struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
-	Duration float64  `json:"duration,omitempty"` // 秒；>0 时覆盖本场景停留时间
+	Duration float64  `json:"duration,omitempty"` // seconds; >0 overrides global switch_interval_secs
 	Widgets  []Widget `json:"widgets"`
 }
 
-// WidgetDataRef PRD `data: { node, chart, dim }`。
+// WidgetDataRef is kept for backwards compatibility with older layouts.
 type WidgetDataRef struct {
 	Node  string `json:"node"`
 	Chart string `json:"chart"`
 	Dim   string `json:"dim"`
 }
 
-// WidgetType 预制组件类型。
+// WidgetType identifies a dashboard widget visualization.
 type WidgetType string
 
 const (
 	WidgetText      WidgetType = "text"
+	WidgetClock     WidgetType = "clock"
 	WidgetGauge     WidgetType = "gauge"
 	WidgetLine      WidgetType = "line"
 	WidgetProgress  WidgetType = "progress"
 	WidgetHistogram WidgetType = "histogram"
 )
 
-// Widget 单个可视化组件。
+// Widget defines a single panel component.
 type Widget struct {
-	ID         string     `json:"id,omitempty"`
-	Type       WidgetType `json:"type"`
-	X          float64    `json:"x"`
-	Y          float64    `json:"y"`
-	W          float64    `json:"w"`
-	H          float64    `json:"h"`
-	ChartID    string     `json:"chart_id,omitempty"`
-	Dimensions []string   `json:"dimensions,omitempty"`
-	// ValueExpr 复合模式下为表达式（可多行）；非复合模式须为空。
-	ValueExpr string `json:"value_expr,omitempty"`
-	// CompositeDimsExpr 为 true 时仅使用 value_expr，dimensions 须为空；为 false 时仅使用 dimensions，value_expr 须为空。
-	CompositeDimsExpr bool `json:"composite_dims_expr,omitempty"`
-	// 文本类：静态文案或 format 模板
-	Label  string `json:"label,omitempty"`
-	Format string `json:"format,omitempty"` // 如 "{{.Value}}%" 简化期可只用 label+单 dimension
-	// 单位：auto | percent | bytes | none
-	Unit string `json:"unit,omitempty"`
-	// Gauge
-	GaugeArcDegrees int `json:"gauge_arc_degrees,omitempty"` // 180 或 270
-	// Progress
-	Vertical bool `json:"vertical,omitempty"`
-	// 阈值（gauge/progress）
-	WarnThreshold     float64 `json:"warn_threshold,omitempty"`
-	CriticalThreshold float64 `json:"critical_threshold,omitempty"`
-	// Line：DRM 与 WebUI 均按 Netdata 时间窗拉取 points 个采样；0 表示默认 96
-	LinePoints int `json:"line_points,omitempty"`
-	// DRM / 预览：是否绘制外边框、折线纵轴刻度、是否隐藏标题条（仅图表类；text 仍用正文展示 label）
-	ShowBorder bool `json:"show_border,omitempty"`
-	ShowYAxis  bool `json:"show_y_axis,omitempty"`
-	HideLabel  bool `json:"hide_label,omitempty"`
-	// 多节点：Netdata 节点 id（configs/nodes.json）；空则使用节点列表中的默认（首条）节点
-	NodeID string         `json:"node_id,omitempty"`
-	Data   *WidgetDataRef `json:"data,omitempty"`
-	// 样式（DRM 渲染逐步消费；未实现旋转绘制前仍持久化）
-	Color       string  `json:"color,omitempty"`     // #RRGGBB
-	FontSize    float64 `json:"font_size,omitempty"` // 像素
-	RotationDeg float64 `json:"rotation,omitempty"`  // 组件旋转角度
+	ID                string         `json:"id,omitempty"`
+	Type              WidgetType     `json:"type"`
+	X                 float64        `json:"x"`
+	Y                 float64        `json:"y"`
+	W                 float64        `json:"w"`
+	H                 float64        `json:"h"`
+	ChartID           string         `json:"chart_id,omitempty"`
+	Dimensions        []string       `json:"dimensions,omitempty"`
+	ValueExpr         string         `json:"value_expr,omitempty"`
+	CompositeDimsExpr bool           `json:"composite_dims_expr,omitempty"`
+	Label             string         `json:"label,omitempty"`
+	Subtitle          string         `json:"subtitle,omitempty"`
+	Format            string         `json:"format,omitempty"`
+	Unit              string         `json:"unit,omitempty"` // auto | percent | bytes | kib | mib | gib | bps | kbps | kibps | mibps | celsius | watts | mhz | rpm | duration | none
+	Decimals          *int           `json:"decimals,omitempty"`
+	Min               *float64       `json:"min,omitempty"`
+	Max               *float64       `json:"max,omitempty"`
+	AbsValues         bool           `json:"abs_values,omitempty"`
+	GaugeArcDegrees   int            `json:"gauge_arc_degrees,omitempty"` // 180 | 270 | 360
+	Vertical          bool           `json:"vertical,omitempty"`
+	WarnThreshold     float64        `json:"warn_threshold,omitempty"`
+	CriticalThreshold float64        `json:"critical_threshold,omitempty"`
+	LinePoints        int            `json:"line_points,omitempty"`
+	TimeWindowSecs    int            `json:"time_window_secs,omitempty"`
+	ShowBorder        bool           `json:"show_border,omitempty"`
+	ShowYAxis         bool           `json:"show_y_axis,omitempty"`
+	ShowLegend        bool           `json:"show_legend,omitempty"`
+	ShowGrid          *bool          `json:"show_grid,omitempty"`
+	Smooth            *bool          `json:"smooth,omitempty"`
+	HideLabel         bool           `json:"hide_label,omitempty"`
+	CardStyle         string         `json:"card_style,omitempty"` // glass | solid | minimal | transparent
+	NodeID            string         `json:"node_id,omitempty"`
+	Data              *WidgetDataRef `json:"data,omitempty"`
+	Color             string         `json:"color,omitempty"`
+	FontSize          float64        `json:"font_size,omitempty"`
+	RotationDeg       float64        `json:"rotation,omitempty"`
 }
 
-// NormalizeBindings 将 data.* 填回 node_id / chart_id / dimensions。
+// NormalizeBindings merges legacy widget.data fields into node_id / chart_id / dimensions.
 func (w *Widget) NormalizeBindings() {
 	if w == nil || w.Data == nil {
 		return
 	}
-	if strings.TrimSpace(w.Data.Node) != "" {
+	if strings.TrimSpace(w.Data.Node) != "" && strings.TrimSpace(w.NodeID) == "" {
 		w.NodeID = strings.TrimSpace(w.Data.Node)
 	}
-	if strings.TrimSpace(w.Data.Chart) != "" {
+	if strings.TrimSpace(w.Data.Chart) != "" && strings.TrimSpace(w.ChartID) == "" {
 		w.ChartID = strings.TrimSpace(w.Data.Chart)
 	}
-	if strings.TrimSpace(w.Data.Dim) != "" {
+	if strings.TrimSpace(w.Data.Dim) != "" && len(w.Dimensions) == 0 && !w.CompositeDimsExpr {
 		w.Dimensions = []string{strings.TrimSpace(w.Data.Dim)}
 	}
 }
@@ -129,52 +142,293 @@ func (c *LayoutConfig) applySettingsBlock() {
 	}
 }
 
-// DefaultLayout 用于首次启动或缺文件时。
+func boolPtr(v bool) *bool       { return &v }
+func floatPtr(v float64) *float64 { return &v }
+func intPtr(v int) *int          { return &v }
+
+// EffectiveAutoRotate returns whether automatic portrait-to-landscape rotation is active.
+func (c *LayoutConfig) EffectiveAutoRotate() bool {
+	if c == nil || c.AutoRotate == nil {
+		return true
+	}
+	return *c.AutoRotate
+}
+
+// EffectiveBrightness returns normalized brightness in [10, 100].
+func (c *LayoutConfig) EffectiveBrightness() int {
+	if c == nil || c.Brightness <= 0 {
+		return 100
+	}
+	if c.Brightness < 10 {
+		return 10
+	}
+	if c.Brightness > 100 {
+		return 100
+	}
+	return c.Brightness
+}
+
+// EffectiveRefreshMS returns polling/capture interval in milliseconds.
+func (c *LayoutConfig) EffectiveRefreshMS() int {
+	if c == nil || c.RefreshMS <= 0 {
+		return 1000
+	}
+	if c.RefreshMS < 250 {
+		return 250
+	}
+	if c.RefreshMS > 10000 {
+		return 10000
+	}
+	return c.RefreshMS
+}
+
+// DefaultLayout builds a modern 1280x480 multi-scene NAS dashboard using universal Netdata charts.
 func DefaultLayout() LayoutConfig {
 	return LayoutConfig{
-		Version:            1,
+		Version:            2,
 		ScreenWidth:        1280,
 		ScreenHeight:       480,
-		SwitchIntervalSecs: 15,
+		SwitchIntervalSecs: 12,
+		LayoutRotation:     0,
+		AutoRotate:         boolPtr(true),
+		Theme:              "obsidian",
+		Brightness:         100,
+		RefreshMS:          1000,
+		Transition:         "fade",
+		NightMode: &NightModeConfig{
+			Enabled:    false,
+			StartHour:  23,
+			EndHour:    7,
+			Brightness: 30,
+		},
 		Scenes: []Scene{
 			{
-				ID:   "default",
-				Name: "Default",
+				ID:       "overview",
+				Name:     "系统总览",
+				Duration: 12,
 				Widgets: []Widget{
 					{
-						Type: WidgetText, X: 28, Y: 28, W: 400, H: 40,
-						Label: "NAS Panel Pro", ChartID: "", Dimensions: nil,
+						ID:        "hdr-brand",
+						Type:      WidgetText,
+						X:         16, Y: 12, W: 360, H: 48,
+						Label:     "NAS PANEL PRO",
+						Subtitle:  "SYSTEM TELEMETRY",
+						Color:     "#38bdf8",
+						FontSize:  20,
+						CardStyle: "transparent",
+						HideLabel: true,
 					},
 					{
-						Type: WidgetText, X: 28, Y: 80, W: 220, H: 72,
-						ChartID: "system.cpu", Dimensions: []string{"user"}, Unit: "percent",
+						ID:         "hdr-uptime",
+						Type:       WidgetText,
+						X:          400, Y: 12, W: 220, H: 48,
+						Label:      "运行时间",
+						ChartID:    "system.uptime",
+						Dimensions: []string{"uptime"},
+						Unit:       "duration",
+						Color:      "#34d399",
+						FontSize:   18,
+						CardStyle:  "minimal",
 					},
 					{
-						Type: WidgetGauge, X: 700, Y: 80, W: 200, H: 200,
-						ChartID: "system.cpu", Dimensions: []string{"user"}, Unit: "percent",
-						GaugeArcDegrees: 180,
+						ID:         "hdr-load",
+						Type:       WidgetText,
+						X:          636, Y: 12, W: 180, H: 48,
+						Label:      "系统负载 1m",
+						ChartID:    "system.load",
+						Dimensions: []string{"load1"},
+						Unit:       "none",
+						Decimals:   intPtr(2),
+						Color:      "#a78bfa",
+						FontSize:   18,
+						CardStyle:  "minimal",
+					},
+					{
+						ID:        "hdr-clock",
+						Type:      WidgetClock,
+						X:         960, Y: 12, W: 304, H: 48,
+						Color:     "#f8fafc",
+						CardStyle: "minimal",
+						HideLabel: true,
+					},
+					{
+						ID:                "cpu-gauge",
+						Type:              WidgetGauge,
+						X:                 16, Y: 72, W: 248, H: 252,
+						Label:             "CPU 占用",
+						Subtitle:          "总利用率",
+						ChartID:           "system.cpu",
+						CompositeDimsExpr: true,
+						ValueExpr:         "user + system + iowait + softirq + irq + nice",
+						Unit:              "percent",
+						Min:               floatPtr(0),
+						Max:               floatPtr(100),
+						GaugeArcDegrees:   270,
+						Color:             "#38bdf8",
+						WarnThreshold:     70,
+						CriticalThreshold: 90,
+						ShowBorder:        true,
+					},
+					{
+						ID:                "ram-gauge",
+						Type:              WidgetGauge,
+						X:                 280, Y: 72, W: 248, H: 252,
+						Label:             "内存使用",
+						Subtitle:          "活跃占比",
+						ChartID:           "system.ram",
+						CompositeDimsExpr: true,
+						ValueExpr:         "used / (free + used + cached + buffers) * 100",
+						Unit:              "percent",
+						Min:               floatPtr(0),
+						Max:               floatPtr(100),
+						GaugeArcDegrees:   270,
+						Color:             "#a78bfa",
+						WarnThreshold:     75,
+						CriticalThreshold: 90,
+						ShowBorder:        true,
+					},
+					{
+						ID:                "cpu-history",
+						Type:              WidgetLine,
+						X:                 544, Y: 72, W: 720, H: 188,
+						Label:             "CPU 实时曲线",
+						ChartID:           "system.cpu",
+						Dimensions:        []string{"user", "system", "iowait"},
+						Unit:              "percent",
+						Min:               floatPtr(0),
+						Max:               floatPtr(100),
+						LinePoints:        90,
+						TimeWindowSecs:    180,
+						ShowYAxis:         true,
+						ShowLegend:        true,
+						ShowGrid:          boolPtr(true),
+						Smooth:            boolPtr(true),
+						ShowBorder:        true,
+					},
+					{
+						ID:             "net-history",
+						Type:           WidgetLine,
+						X:              544, Y: 272, W: 720, H: 192,
+						Label:          "网络吞吐",
+						ChartID:        "system.net",
+						Dimensions:     []string{"received", "sent"},
+						Unit:           "auto",
+						AbsValues:      true,
+						LinePoints:     90,
+						TimeWindowSecs: 180,
+						ShowYAxis:      true,
+						ShowLegend:     true,
+						ShowGrid:       boolPtr(true),
+						Smooth:         boolPtr(true),
+						Color:          "#34d399",
+						ShowBorder:     true,
+					},
+					{
+						ID:                "ram-used-bar",
+						Type:              WidgetProgress,
+						X:                 16, Y: 336, W: 512, H: 60,
+						Label:             "已用内存 (MiB)",
+						ChartID:           "system.ram",
+						CompositeDimsExpr: true,
+						ValueExpr:         "used / (free + used + cached + buffers) * 100",
+						Unit:              "percent",
+						Min:               floatPtr(0),
+						Max:               floatPtr(100),
+						Color:             "#a78bfa",
+						WarnThreshold:     75,
+						CriticalThreshold: 90,
+						ShowBorder:        true,
+					},
+					{
+						ID:                "io-stat",
+						Type:              WidgetText,
+						X:                 16, Y: 408, W: 512, H: 56,
+						Label:             "磁盘总吞吐",
+						ChartID:           "system.io",
+						CompositeDimsExpr: true,
+						ValueExpr:         "abs(reads) + abs(writes)",
+						Unit:              "kibps",
+						Color:             "#fb923c",
+						FontSize:          22,
+						ShowBorder:        true,
 					},
 				},
 			},
 			{
-				ID:   "scene2",
-				Name: "Scene 2",
+				ID:       "storage-io",
+				Name:     "存储与负载",
+				Duration: 12,
 				Widgets: []Widget{
-					{Type: WidgetText, X: 28, Y: 200, W: 600, H: 48, Label: "Scene 2 · 轮播演示"},
-					{Type: WidgetLine, X: 40, Y: 260, W: 600, H: 160, ChartID: "system.cpu", Dimensions: []string{"user"}, LinePoints: 60},
+					{
+						ID:        "s2-brand",
+						Type:      WidgetText,
+						X:         16, Y: 12, W: 400, H: 48,
+						Label:     "STORAGE & LOAD",
+						Subtitle:  "I/O · MEMORY · LOAD AVERAGE",
+						Color:     "#fb923c",
+						FontSize:  20,
+						CardStyle: "transparent",
+						HideLabel: true,
+					},
+					{
+						ID:        "s2-clock",
+						Type:      WidgetClock,
+						X:         960, Y: 12, W: 304, H: 48,
+						Color:     "#f8fafc",
+						CardStyle: "minimal",
+						HideLabel: true,
+					},
+					{
+						ID:             "s2-io-line",
+						Type:           WidgetLine,
+						X:              16, Y: 72, W: 760, H: 392,
+						Label:          "磁盘读写带宽",
+						ChartID:        "system.io",
+						Dimensions:     []string{"reads", "writes"},
+						Unit:           "kibps",
+						AbsValues:      true,
+						LinePoints:     90,
+						TimeWindowSecs: 180,
+						ShowYAxis:      true,
+						ShowLegend:     true,
+						ShowGrid:       boolPtr(true),
+						Smooth:         boolPtr(true),
+						Color:          "#fb923c",
+						ShowBorder:     true,
+					},
+					{
+						ID:         "s2-ram-hist",
+						Type:       WidgetHistogram,
+						X:          792, Y: 72, W: 472, H: 192,
+						Label:      "内存分布",
+						ChartID:    "system.ram",
+						Dimensions: []string{"used", "cached", "free"},
+						Unit:       "mib",
+						ShowBorder: true,
+					},
+					{
+						ID:         "s2-load-hist",
+						Type:       WidgetHistogram,
+						X:          792, Y: 276, W: 472, H: 188,
+						Label:      "系统负载 (1m / 5m / 15m)",
+						ChartID:    "system.load",
+						Dimensions: []string{"load1", "load5", "load15"},
+						Unit:       "none",
+						ShowBorder: true,
+					},
 				},
 			},
 		},
 	}
 }
 
-// Validate 校验配置可加载；warnings 不阻断。
+// Validate normalizes defaults and validates layout integrity.
 func (c *LayoutConfig) Validate() error {
 	if c == nil {
 		return errors.New("nil layout")
 	}
 	if c.Version < 1 {
-		c.Version = 1
+		c.Version = 2
 	}
 	if c.ScreenWidth <= 0 {
 		c.ScreenWidth = 1280
@@ -183,12 +437,24 @@ func (c *LayoutConfig) Validate() error {
 		c.ScreenHeight = 480
 	}
 	if c.SwitchIntervalSecs <= 0 {
-		c.SwitchIntervalSecs = 15
+		c.SwitchIntervalSecs = 12
 	}
 	if len(c.Scenes) == 0 {
 		return errors.New("no scenes")
 	}
 	c.applySettingsBlock()
+	c.LayoutRotation = core.NormalizeRotationDegrees(c.LayoutRotation)
+	if strings.TrimSpace(c.Theme) == "" {
+		c.Theme = "obsidian"
+	}
+	if c.Brightness < 0 {
+		c.Brightness = 100
+	} else if c.Brightness > 100 {
+		c.Brightness = 100
+	}
+	if c.Transition == "" {
+		c.Transition = "fade"
+	}
 	for si := range c.Scenes {
 		sc := &c.Scenes[si]
 		if strings.TrimSpace(sc.ID) == "" {
@@ -234,7 +500,7 @@ func widgetDimensionCount(w *Widget) int {
 
 func validateWidget(w *Widget) error {
 	switch w.Type {
-	case WidgetText, WidgetGauge, WidgetLine, WidgetProgress, WidgetHistogram:
+	case WidgetText, WidgetClock, WidgetGauge, WidgetLine, WidgetProgress, WidgetHistogram:
 	case "":
 		return errors.New("empty widget type")
 	default:
@@ -242,6 +508,9 @@ func validateWidget(w *Widget) error {
 	}
 	if w.W <= 0 || w.H <= 0 {
 		return errors.New("widget w/h must be positive")
+	}
+	if w.Type == WidgetClock {
+		return nil
 	}
 
 	composite := w.CompositeDimsExpr
@@ -255,7 +524,6 @@ func validateWidget(w *Widget) error {
 	if !composite && veTrim != "" {
 		return errors.New("value_expr is only allowed when composite_dims_expr is true")
 	}
-
 	if !composite && widgetDimensionCount(w) > 1 && !WidgetAllowsMultiDims(w.Type) {
 		return fmt.Errorf("type %s allows only one dimension", w.Type)
 	}
@@ -268,10 +536,11 @@ func validateWidget(w *Widget) error {
 			return fmt.Errorf("type %s allows only one expression line", w.Type)
 		}
 		for _, line := range lines {
-			if err := metricexpr.Validate(line); err != nil {
+			_, exprOnly := metricexpr.SplitLabeledExpr(line)
+			if err := metricexpr.Validate(exprOnly); err != nil {
 				return fmt.Errorf("value_expr: %w", err)
 			}
-			ids, err := metricexpr.IdentifierNames(line)
+			ids, err := metricexpr.IdentifierNames(exprOnly)
 			if err != nil {
 				return fmt.Errorf("value_expr: %w", err)
 			}
@@ -290,10 +559,8 @@ func validateWidget(w *Widget) error {
 			if len(lines) == 0 {
 				return fmt.Errorf("type %s requires value_expr when composite_dims_expr is set", w.Type)
 			}
-		} else {
-			if !hasDims {
-				return fmt.Errorf("type %s requires dimensions when not using composite_dims_expr", w.Type)
-			}
+		} else if !hasDims {
+			return fmt.Errorf("type %s requires dimensions when not using composite_dims_expr", w.Type)
 		}
 	}
 	if w.Type == WidgetText && strings.TrimSpace(w.ChartID) != "" {
@@ -301,19 +568,17 @@ func validateWidget(w *Widget) error {
 			if len(lines) == 0 {
 				return errors.New("text with chart_id requires value_expr when composite_dims_expr is set")
 			}
-		} else {
-			if !hasDims {
-				return errors.New("text with chart_id requires dimensions when not using composite_dims_expr")
-			}
+		} else if !hasDims {
+			return errors.New("text with chart_id requires dimensions when not using composite_dims_expr")
 		}
 	}
-	if w.GaugeArcDegrees != 0 && w.GaugeArcDegrees != 180 && w.GaugeArcDegrees != 270 {
-		return errors.New("gauge_arc_degrees must be 180 or 270")
+	if w.GaugeArcDegrees != 0 && w.GaugeArcDegrees != 180 && w.GaugeArcDegrees != 270 && w.GaugeArcDegrees != 360 {
+		return errors.New("gauge_arc_degrees must be 180, 270, or 360")
 	}
 	return nil
 }
 
-// LoadFile 读取并校验 JSON。
+// LoadFile loads and validates a layout JSON file.
 func LoadFile(path string) (LayoutConfig, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -329,7 +594,7 @@ func LoadFile(path string) (LayoutConfig, error) {
 	return c, nil
 }
 
-// SaveFile 原子写入（同目录临时文件 + rename）。
+// SaveFile atomically writes a validated layout JSON file.
 func SaveFile(path string, c LayoutConfig) error {
 	if err := c.Validate(); err != nil {
 		return err
@@ -345,73 +610,10 @@ func SaveFile(path string, c LayoutConfig) error {
 	return os.Rename(tmp, path)
 }
 
-// ChartsUsed 返回所有场景中出现的 chart id（去重）。
-func (c *LayoutConfig) ChartsUsed() []string {
-	seen := make(map[string]struct{})
-	var out []string
-	for _, sc := range c.Scenes {
-		for _, w := range sc.Widgets {
-			id := strings.TrimSpace(w.ChartID)
-			if id == "" {
-				continue
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			out = append(out, id)
-		}
+// WidgetKey returns a stable key for a widget inside a scene.
+func WidgetKey(sceneIndex, widgetIndex int, w *Widget) string {
+	if w != nil && strings.TrimSpace(w.ID) != "" {
+		return strings.TrimSpace(w.ID)
 	}
-	return out
-}
-
-// ChartsUsedInScene 返回指定场景索引内引用的 chart id（不含节点前缀，供兼容）。
-func (c *LayoutConfig) ChartsUsedInScene(sceneIndex int) []string {
-	if c == nil || sceneIndex < 0 || sceneIndex >= len(c.Scenes) {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var out []string
-	for _, w := range c.Scenes[sceneIndex].Widgets {
-		id := strings.TrimSpace(w.ChartID)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
-}
-
-// SnapKeysUsedInScenes 返回轮询用的快照键（node\x1fchart 或 chart）。
-func (c *LayoutConfig) SnapKeysUsedInScenes(indices ...int) []string {
-	if c == nil {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	var out []string
-	for _, si := range indices {
-		if si < 0 || si >= len(c.Scenes) {
-			continue
-		}
-		for _, w := range c.Scenes[si].Widgets {
-			id := strings.TrimSpace(w.ChartID)
-			if id == "" {
-				continue
-			}
-			key := ChartSnapKey(w.NodeID, id)
-			if key == "" {
-				continue
-			}
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			out = append(out, key)
-		}
-	}
-	return out
+	return fmt.Sprintf("s%d:w%d", sceneIndex, widgetIndex)
 }

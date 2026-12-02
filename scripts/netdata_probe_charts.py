@@ -4,7 +4,7 @@
 
 用法:
   ./scripts/netdata_probe_charts.py
-  ./scripts/netdata_probe_charts.py --base http://192.168.10.206:20489
+  ./scripts/netdata_probe_charts.py --base http://127.0.0.1:19999
   ./scripts/netdata_probe_charts.py --json-out /tmp/netdata_charts.json   # 保存全文便于 jq
   ./scripts/netdata_probe_charts.py --sample-data system.cpu             # 再打一枪 data 看点数
 
@@ -101,7 +101,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Probe Netdata /api/v1/charts")
     ap.add_argument(
         "--base",
-        default="http://192.168.10.206:20489",
+        default="http://127.0.0.1:19999",
         help="Netdata 根 URL（无尾斜杠）",
     )
     ap.add_argument("--json-out", help="将原始 JSON 写入文件")

@@ -1,32 +1,34 @@
-export type ChartRow = {
-  id: string
-  title: string
-  family: string
-  context: string
-}
+import type { ChartDiscoveryRow } from '../types'
 
-let rows: ChartRow[] = []
+let rows: ChartDiscoveryRow[] = []
 
-self.onmessage = (e: MessageEvent<{ type: string; rows?: ChartRow[]; q?: string; max?: number }>) => {
-  const d = e.data
-  if (d.type === 'load' && d.rows) {
-    rows = d.rows
+self.onmessage = (e: MessageEvent<{ type: string; rows?: ChartDiscoveryRow[]; q?: string; max?: number }>) => {
+  const msg = e.data
+  if (msg.type === 'load' && Array.isArray(msg.rows)) {
+    rows = msg.rows
     self.postMessage({ type: 'loaded', n: rows.length })
     return
   }
-  if (d.type === 'search') {
-    const q = (d.q ?? '').toLowerCase().trim()
-    const max = d.max && d.max > 0 ? d.max : 800
+  if (msg.type === 'search') {
+    const q = (msg.q ?? '').trim().toLowerCase()
+    const max = msg.max ?? 2000
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : []
     const indices: number[] = []
-    if (!q) {
-      const n = Math.min(rows.length, max)
-      for (let i = 0; i < n; i++) indices.push(i)
-    } else {
-      for (let i = 0; i < rows.length && indices.length < max; i++) {
-        const r = rows[i]
-        const hay = `${r.id}\t${r.title}\t${r.family}\t${r.context}`.toLowerCase()
-        if (hay.includes(q)) indices.push(i)
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]
+      if (tokens.length > 0) {
+        const hay = `${r.id} ${r.title} ${r.family} ${r.context} ${r.units}`.toLowerCase()
+        let ok = true
+        for (const tk of tokens) {
+          if (!hay.includes(tk)) {
+            ok = false
+            break
+          }
+        }
+        if (!ok) continue
       }
+      indices.push(i)
+      if (indices.length >= max) break
     }
     self.postMessage({ type: 'result', indices })
   }

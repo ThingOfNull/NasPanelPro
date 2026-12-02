@@ -1,4 +1,4 @@
-// Package netdata 实现 Netdata HTTP API 的发现与解析（PRD 2.0 第一阶段）。
+// Package netdata implements discovery, metadata caching, and time-series fetching for Netdata HTTP APIs.
 package netdata
 
 import (
@@ -6,13 +6,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 )
 
-// ChartDef 对应 /api/v1/charts 中单个图定义；dimensions 结构因插件而异，用 map 承接。
+var sharedTransport = &http.Transport{
+	DialContext: (&net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	MaxIdleConns:        100,
+	MaxIdleConnsPerHost: 32,
+	IdleConnTimeout:     90 * time.Second,
+}
+
+var defaultHTTPClient = &http.Client{
+	Transport: sharedTransport,
+	Timeout:   10 * time.Second,
+}
+
+// ChartDef mirrors a chart entry from Netdata /api/v1/charts.
 type ChartDef struct {
 	ID         string                    `json:"id"`
 	Name       string                    `json:"name"`
@@ -24,10 +40,10 @@ type ChartDef struct {
 	Dimensions map[string]DimensionEntry `json:"dimensions"`
 }
 
-// DimensionEntry 为 dimensions 下单个键的值；可能是 {"name":"user"} 或带 multiplier 等字段。
+// DimensionEntry holds arbitrary metadata for a Netdata chart dimension.
 type DimensionEntry map[string]any
 
-// UnmarshalJSON 允许 dimensions 中值为任意 JSON 对象并展平为 map。
+// UnmarshalJSON decodes a dimension object into a flat map.
 func (d *DimensionEntry) UnmarshalJSON(b []byte) error {
 	if len(b) == 0 || string(b) == "null" {
 		*d = nil
@@ -41,18 +57,24 @@ func (d *DimensionEntry) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Client 最小 HTTP 客户端。
+// DimensionInfo describes a chart dimension's canonical ID and display name.
+type DimensionInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Client is a lightweight reusable Netdata HTTP client.
 type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
-	APIKey     string // 可选；设置后请求带 Authorization: Bearer
+	APIKey     string
 }
 
 func (c *Client) httpClient() *http.Client {
-	if c.HTTPClient != nil {
+	if c != nil && c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return defaultHTTPClient
 }
 
 func (c *Client) applyAuth(req *http.Request) {
@@ -62,9 +84,12 @@ func (c *Client) applyAuth(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.APIKey))
 }
 
-// FetchCharts 请求 GET /api/v1/charts 并解析。
+// FetchCharts retrieves GET /api/v1/charts and decodes all chart definitions.
 func (c *Client) FetchCharts(ctx context.Context) (map[string]ChartDef, error) {
-	base := strings.TrimRight(c.BaseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if base == "" {
+		return nil, fmt.Errorf("empty netdata base url")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/charts", nil)
 	if err != nil {
 		return nil, err
@@ -83,7 +108,7 @@ func (c *Client) FetchCharts(ctx context.Context) (map[string]ChartDef, error) {
 	return DecodeChartsResponse(resp.Body)
 }
 
-// DecodeChartsResponse 从 Reader 解析 charts（自动识别是否包裹在 charts 键下）。
+// DecodeChartsResponse parses Netdata /api/v1/charts (both wrapped and flat formats).
 func DecodeChartsResponse(r io.Reader) (map[string]ChartDef, error) {
 	dec := json.NewDecoder(r)
 	var root map[string]json.RawMessage
@@ -97,7 +122,6 @@ func DecodeChartsResponse(r io.Reader) (map[string]ChartDef, error) {
 		}
 		return out, nil
 	}
-	// 整包即 id -> chart
 	out := make(map[string]ChartDef)
 	skip := map[string]struct{}{
 		"hostname": {}, "version": {}, "release_channel": {},
@@ -122,8 +146,22 @@ func DecodeChartsResponse(r io.Reader) (map[string]ChartDef, error) {
 	return out, nil
 }
 
-// DimensionIDs 返回某 chart 下所有 dimension 键名（用于聚合 data 请求与 WebUI 勾选）。
+// DimensionIDs returns sorted dimension keys (preferring display names when distinct or IDs).
 func DimensionIDs(c *ChartDef) []string {
+	infos := DimensionInfos(c)
+	out := make([]string, 0, len(infos))
+	for _, d := range infos {
+		if d.Name != "" {
+			out = append(out, d.Name)
+		} else {
+			out = append(out, d.ID)
+		}
+	}
+	return out
+}
+
+// DimensionInfos returns sorted DimensionInfo records with both id and display name.
+func DimensionInfos(c *ChartDef) []DimensionInfo {
 	if c == nil || len(c.Dimensions) == 0 {
 		return nil
 	}
@@ -132,10 +170,40 @@ func DimensionIDs(c *ChartDef) []string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys
+	out := make([]DimensionInfo, 0, len(keys))
+	for _, k := range keys {
+		name := strings.TrimSpace(DimensionStringField(c.Dimensions[k], "name"))
+		if name == "" {
+			name = k
+		}
+		out = append(out, DimensionInfo{ID: k, Name: name})
+	}
+	return out
 }
 
-// DimensionStringField 从 metadata 中读取常见字符串字段（如 name）。
+// ApplyDimensionAliases augments a dimension map so keys can be looked up by either Netdata dimension ID or display Name.
+func ApplyDimensionAliases[V any](ch *ChartDef, m map[string]V) {
+	if ch == nil || len(ch.Dimensions) == 0 || len(m) == 0 {
+		return
+	}
+	for id, entry := range ch.Dimensions {
+		name := strings.TrimSpace(DimensionStringField(entry, "name"))
+		if name == "" || name == id {
+			continue
+		}
+		if v, ok := m[name]; ok {
+			if _, exists := m[id]; !exists {
+				m[id] = v
+			}
+		} else if v, ok := m[id]; ok {
+			if _, exists := m[name]; !exists {
+				m[name] = v
+			}
+		}
+	}
+}
+
+// DimensionStringField reads a string metadata field (such as "name") from a DimensionEntry.
 func DimensionStringField(entry DimensionEntry, field string) string {
 	if entry == nil {
 		return ""

@@ -11,26 +11,27 @@ import (
 	"sync"
 )
 
-// ChartDataSeries 供 WebUI 预览：多采样点时间序列 + 最后一帧。
+// ChartDataSeries represents chronological time-series data plus the latest valid reading per dimension.
 type ChartDataSeries struct {
-	Labels []string             `json:"labels"`
-	Series map[string][]float64 `json:"series"`
-	Latest map[string]float64   `json:"latest"`
+	Labels     []string             `json:"labels"`
+	Timestamps []int64              `json:"timestamps,omitempty"`
+	Series     map[string][]float64 `json:"series"`
+	Latest     map[string]float64   `json:"latest"`
 }
 
-// DataOpts 控制 /api/v1/data 查询参数。
+// DataOpts controls Netdata /api/v1/data query parameters.
 type DataOpts struct {
-	After  string // 默认 "-1"（最近数据）
-	Points int    // 默认 1
-	Group  string // 默认 "average"
+	After  string // e.g. "-10" or "-180"
+	Points int    // e.g. 5 or 90
+	Group  string // default "average"
 }
 
 func (o DataOpts) normalized() DataOpts {
 	if o.After == "" {
-		o.After = "-1"
+		o.After = "-10"
 	}
 	if o.Points <= 0 {
-		o.Points = 1
+		o.Points = 5
 	}
 	if o.Group == "" {
 		o.Group = "average"
@@ -38,9 +39,9 @@ func (o DataOpts) normalized() DataOpts {
 	return o
 }
 
-// buildDataURL 构造 /api/v1/data 请求 URL，供 FetchChartData 和 FetchChartSeries 共用。
+// buildDataURL constructs the /api/v1/data request URL with options=flip so rows are strictly chronological (oldest -> newest).
 func buildDataURL(baseURL, chart string, opts DataOpts) (*url.URL, error) {
-	base := strings.TrimRight(baseURL, "/")
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	u, err := url.Parse(base + "/api/v1/data")
 	if err != nil {
 		return nil, err
@@ -50,11 +51,12 @@ func buildDataURL(baseURL, chart string, opts DataOpts) (*url.URL, error) {
 	q.Set("after", opts.After)
 	q.Set("points", fmt.Sprintf("%d", opts.Points))
 	q.Set("group", opts.Group)
+	q.Set("options", "flip")
 	u.RawQuery = q.Encode()
 	return u, nil
 }
 
-// FetchChartData 拉取单个 chart 的最新点（labels + data 格式）。
+// FetchChartData fetches the latest non-null values for each dimension of a chart.
 func (c *Client) FetchChartData(ctx context.Context, chart string, opts DataOpts) (map[string]float64, error) {
 	opts = opts.normalized()
 	u, err := buildDataURL(c.BaseURL, chart, opts)
@@ -83,7 +85,7 @@ func (c *Client) FetchChartData(ctx context.Context, chart string, opts DataOpts
 	return ParseDataLabelsValues(root)
 }
 
-// FetchChartSeries 拉取 chart 的多个采样点（after/points 与 Netdata 一致）。
+// FetchChartSeries fetches chronological time-series data for a chart.
 func (c *Client) FetchChartSeries(ctx context.Context, chart string, opts DataOpts) (*ChartDataSeries, error) {
 	opts = opts.normalized()
 	u, err := buildDataURL(c.BaseURL, chart, opts)
@@ -112,11 +114,10 @@ func (c *Client) FetchChartSeries(ctx context.Context, chart string, opts DataOp
 	return ParseDataTimeSeries(root)
 }
 
-// DataSnapshot chartID -> dimension -> 最后一帧数值。
+// DataSnapshot maps chartID -> dimension -> latest value.
 type DataSnapshot map[string]map[string]float64
 
-// FetchChartsData 对多个 chart 并发各请求一次 /api/v1/data（去重）。
-// Netdata 各版本对多 chart 单请求参数不一致，此处用并行单图保证兼容。
+// FetchChartsData concurrently fetches latest data for multiple unique charts.
 func (c *Client) FetchChartsData(ctx context.Context, charts []string, opts DataOpts) (DataSnapshot, error) {
 	seen := make(map[string]struct{})
 	var uniq []string
@@ -140,10 +141,13 @@ func (c *Client) FetchChartsData(ctx context.Context, charts []string, opts Data
 	var firstErr error
 
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 16)
 	for _, ch := range uniq {
 		wg.Add(1)
 		go func(chartID string) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			cols, err := c.FetchChartData(ctx, chartID, opts)
 			mu.Lock()
 			defer mu.Unlock()
@@ -161,17 +165,4 @@ func (c *Client) FetchChartsData(ctx context.Context, charts []string, opts Data
 		return nil, firstErr
 	}
 	return out, nil
-}
-
-// Lookup 从快照中取单值；无则 ok=false。
-func (s DataSnapshot) Lookup(chartID, dimension string) (v float64, ok bool) {
-	if s == nil {
-		return 0, false
-	}
-	dims, ok := s[chartID]
-	if !ok {
-		return 0, false
-	}
-	v, ok = dims[dimension]
-	return v, ok
 }

@@ -1,4 +1,4 @@
-// Package metricexpr 使用 expr-lang 对 Netdata 维度值做标量或逐点计算。
+// Package metricexpr evaluates mathematical expressions over Netdata dimension values.
 package metricexpr
 
 import (
@@ -9,6 +9,44 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
 )
+
+var customHelperNames = map[string]struct{}{
+	"abs":   {},
+	"min":   {},
+	"max":   {},
+	"round": {},
+	"floor": {},
+	"ceil":  {},
+	"clamp": {},
+	"sqrt":  {},
+}
+
+func mustFloat(v any) float64 {
+	if f, ok := anyToFloat64(v); ok {
+		return f
+	}
+	return math.NaN()
+}
+
+func injectHelpers(env map[string]any) {
+	env["abs"] = func(x any) float64 { return math.Abs(mustFloat(x)) }
+	env["min"] = func(a, b any) float64 { return math.Min(mustFloat(a), mustFloat(b)) }
+	env["max"] = func(a, b any) float64 { return math.Max(mustFloat(a), mustFloat(b)) }
+	env["round"] = func(x any) float64 { return math.Round(mustFloat(x)) }
+	env["floor"] = func(x any) float64 { return math.Floor(mustFloat(x)) }
+	env["ceil"] = func(x any) float64 { return math.Ceil(mustFloat(x)) }
+	env["sqrt"] = func(x any) float64 { return math.Sqrt(math.Max(0, mustFloat(x))) }
+	env["clamp"] = func(x, lo, hi any) float64 {
+		xv, lov, hiv := mustFloat(x), mustFloat(lo), mustFloat(hi)
+		if xv < lov {
+			return lov
+		}
+		if xv > hiv {
+			return hiv
+		}
+		return xv
+	}
+}
 
 var (
 	compileMu sync.Mutex
@@ -32,7 +70,7 @@ func compileProgram(exprStr string) (*vm.Program, error) {
 	return p, nil
 }
 
-// Validate 校验表达式可编译（用于布局保存）。
+// Validate checks whether an expression compiles cleanly.
 func Validate(exprStr string) error {
 	if exprStr == "" {
 		return nil
@@ -41,7 +79,7 @@ func Validate(exprStr string) error {
 	return err
 }
 
-// ClearProgramCache 仅用于测试。
+// ClearProgramCache clears compiled expression cache (for tests).
 func ClearProgramCache() {
 	compileMu.Lock()
 	defer compileMu.Unlock()
@@ -82,7 +120,7 @@ func runToFloat64(p *vm.Program, env map[string]any) (float64, error) {
 	return f, nil
 }
 
-// EvalScalar 使用 latest 维度值计算单个浮点数。
+// EvalScalar evaluates an expression against a map of dimension values.
 func EvalScalar(exprStr string, env map[string]float64) (float64, error) {
 	if exprStr == "" {
 		return 0, fmt.Errorf("empty expression")
@@ -91,14 +129,15 @@ func EvalScalar(exprStr string, env map[string]float64) (float64, error) {
 	if err != nil {
 		return 0, err
 	}
-	m := make(map[string]any, len(env))
+	m := make(map[string]any, len(env)+len(customHelperNames))
+	injectHelpers(m)
 	for k, v := range env {
 		m[k] = v
 	}
 	return runToFloat64(p, m)
 }
 
-// EvalSeries 对每个下标用各维度在该点的值构造 env 并求值；序列长度取 series 中最短非空长度。
+// EvalSeries evaluates an expression point-by-point across aligned dimension series.
 func EvalSeries(exprStr string, series map[string][]float64) ([]float64, error) {
 	if exprStr == "" {
 		return nil, fmt.Errorf("empty expression")
@@ -112,12 +151,23 @@ func EvalSeries(exprStr string, series map[string][]float64) ([]float64, error) 
 		return nil, fmt.Errorf("no series points")
 	}
 	out := make([]float64, n)
+	env := make(map[string]any, len(series)+len(customHelperNames))
+	injectHelpers(env)
 	for i := 0; i < n; i++ {
-		env := make(map[string]any, len(series))
+		hasNaN := false
 		for k, pts := range series {
 			if i < len(pts) {
-				env[k] = pts[i]
+				v := pts[i]
+				if math.IsNaN(v) || math.IsInf(v, 0) {
+					hasNaN = true
+					break
+				}
+				env[k] = v
 			}
+		}
+		if hasNaN {
+			out[i] = math.NaN()
+			continue
 		}
 		v, err := runToFloat64(p, env)
 		if err != nil {
@@ -133,14 +183,14 @@ func minSeriesLen(series map[string][]float64) int {
 	if len(series) == 0 {
 		return 0
 	}
-	min := -1
+	minLen := -1
 	for _, pts := range series {
 		if len(pts) == 0 {
 			return 0
 		}
-		if min < 0 || len(pts) < min {
-			min = len(pts)
+		if minLen < 0 || len(pts) < minLen {
+			minLen = len(pts)
 		}
 	}
-	return min
+	return minLen
 }

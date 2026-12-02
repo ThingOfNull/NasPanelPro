@@ -1,68 +1,122 @@
-import type { LayoutConfig, NodesFile, ProbeResult, ChartDiscoveryRow } from './types'
+import type {
+  ChartDiscoveryRow,
+  ChartMetaResponse,
+  DisplayState,
+  LayoutConfig,
+  LiveSnapshot,
+  NodesFile,
+  ProbeResult,
+  Widget,
+  WidgetLiveData,
+} from './types'
 
-async function parse<T>(r: Response | Promise<Response>): Promise<T> {
-  const res = await r
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  const text = await res.text()
   if (!res.ok) {
-    const t = await res.text()
-    throw new Error(t || res.statusText)
+    let msg = text
+    try {
+      const parsed = JSON.parse(text) as { error?: string }
+      if (parsed.error) msg = parsed.error
+    } catch {
+      // keep raw text
+    }
+    throw new Error(msg || `${res.status} ${res.statusText}`)
   }
-  return res.json() as Promise<T>
+  return (text ? JSON.parse(text) : {}) as T
 }
 
 export const api = {
-  getLayout: () => parse<LayoutConfig>(fetch('/api/layout')),
+  getLayout: () => req<LayoutConfig>('/api/layout'),
   putLayout: (body: LayoutConfig) =>
-    parse<{ ok: boolean }>(
-      fetch('/api/layout', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-    ),
-  getNodes: () => parse<NodesFile>(fetch('/api/nodes')),
+    req<{ ok: boolean }>('/api/layout', { method: 'PUT', body: JSON.stringify(body) }),
+
+  getNodes: () => req<NodesFile>('/api/nodes'),
   putNodes: (body: NodesFile) =>
-    parse<{ ok: boolean }>(
-      fetch('/api/nodes', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-    ),
+    req<{ ok: boolean }>('/api/nodes', { method: 'PUT', body: JSON.stringify(body) }),
   testNode: (
     id: string,
-    draft?: { host: string; port: number; api_key?: string; secure?: boolean },
+    override?: { host: string; port: number; api_key?: string; secure?: boolean },
   ) =>
-    parse<ProbeResult>(
-      fetch(`/api/nodes/${encodeURIComponent(id)}/test`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft ?? {}),
-      }),
-    ),
-  getLogs: (limit = 500) =>
-    parse<{ lines: string[] }>(fetch(`/api/logs?limit=${limit}`)),
-  getDiscovery: (nodeId: string) =>
-    parse<{ charts: ChartDiscoveryRow[] }>(
-      fetch(`/api/netdata/discovery?node_id=${encodeURIComponent(nodeId)}`),
-    ),
-  getChartMeta: (chartId: string, nodeId: string) =>
-    parse<{
-      id: string
-      title: string
-      dimensions: string[]
-    }>(
-      fetch(
-        `/api/netdata/chart/${encodeURIComponent(chartId)}?node_id=${encodeURIComponent(nodeId)}`,
-      ),
-    ),
-  getChartSeries: (chart: string, nodeId: string, points = 72, after = '-120') =>
-    parse<{
-      labels: string[]
-      series: Record<string, number[]>
-      latest: Record<string, number>
-    }>(
-      fetch(
-        `/api/netdata/data?chart=${encodeURIComponent(chart)}&node_id=${encodeURIComponent(nodeId)}&points=${points}&after=${encodeURIComponent(after)}`,
-      ),
-    ),
+    req<ProbeResult>(`/api/nodes/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: override ? JSON.stringify(override) : '{}',
+    }),
+
+  getLive: () => req<LiveSnapshot>('/api/live'),
+  previewWidget: (widget: Widget) =>
+    req<WidgetLiveData>('/api/preview/widget', {
+      method: 'POST',
+      body: JSON.stringify(widget),
+    }),
+
+  getDisplayStatus: () => req<DisplayState>('/api/display/status'),
+  controlScene: (
+    action: 'next' | 'prev' | 'set' | 'pause' | 'resume' | 'toggle_pause',
+    index?: number,
+  ) =>
+    req<DisplayState>('/api/display/scene', {
+      method: 'POST',
+      body: JSON.stringify({ action, index: index ?? 0 }),
+    }),
+  setRotation: (rotation: number, autoRotate?: boolean, persist = true) =>
+    req<DisplayState>('/api/display/rotate', {
+      method: 'POST',
+      body: JSON.stringify({ rotation, auto_rotate: autoRotate, persist }),
+    }),
+  setBrightness: (brightness: number, persist = true) =>
+    req<DisplayState>('/api/display/brightness', {
+      method: 'POST',
+      body: JSON.stringify({ brightness, persist }),
+    }),
+
+  getDiscovery: (nodeId?: string) => {
+    const q = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''
+    return req<{ charts: ChartDiscoveryRow[] }>(`/api/netdata/discovery${q}`)
+  },
+  getChartMeta: (chartId: string, nodeId?: string) => {
+    const q = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''
+    return req<ChartMetaResponse>(`/api/netdata/chart/${encodeURIComponent(chartId)}${q}`)
+  },
+  getLogs: (limit = 400) => req<{ lines: string[] }>(`/api/logs?limit=${limit}`),
+}
+
+export function subscribeStream(handlers: {
+  onLive?: (snap: LiveSnapshot) => void
+  onDisplay?: (st: DisplayState) => void
+  onLayout?: (lc: LayoutConfig) => void
+  onOpen?: () => void
+  onError?: () => void
+}): () => void {
+  const es = new EventSource('/api/stream')
+
+  es.onopen = () => handlers.onOpen?.()
+  es.onerror = () => handlers.onError?.()
+
+  es.addEventListener('live', (e) => {
+    try {
+      handlers.onLive?.(JSON.parse((e as MessageEvent).data) as LiveSnapshot)
+    } catch {
+      // ignore malformed event
+    }
+  })
+  es.addEventListener('display', (e) => {
+    try {
+      handlers.onDisplay?.(JSON.parse((e as MessageEvent).data) as DisplayState)
+    } catch {
+      // ignore
+    }
+  })
+  es.addEventListener('layout', (e) => {
+    try {
+      handlers.onLayout?.(JSON.parse((e as MessageEvent).data) as LayoutConfig)
+    } catch {
+      // ignore
+    }
+  })
+
+  return () => es.close()
 }

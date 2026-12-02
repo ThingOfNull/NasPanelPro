@@ -20,6 +20,9 @@ func (c *identCollector) Visit(node *ast.Node) {
 	if _, isBuiltin := builtin.Index[n.Value]; isBuiltin {
 		return
 	}
+	if _, isHelper := customHelperNames[n.Value]; isHelper {
+		return
+	}
 	if _, dup := c.seen[n.Value]; dup {
 		return
 	}
@@ -27,7 +30,7 @@ func (c *identCollector) Visit(node *ast.Node) {
 	c.ids = append(c.ids, n.Value)
 }
 
-// IdentifierNames 返回表达式中的变量名（排除内置函数名），用于公式模式下推断所需 Netdata dimension。
+// IdentifierNames extracts referenced dimension variable names, excluding built-in and helper functions.
 func IdentifierNames(exprStr string) ([]string, error) {
 	p, err := compileProgram(exprStr)
 	if err != nil {

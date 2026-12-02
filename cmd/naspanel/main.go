@@ -1,172 +1,143 @@
-// naspanel：Raylib DRM + Netdata 布局渲染 + Gin 配置 API + Supervisor。
+// NasPanelPro: unified WYSIWYG Web-to-DRM/KMS hardware telemetry panel for NAS displays.
 package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
-	"sync"
+	"strings"
 	"syscall"
 	"time"
 
 	"naspanel/internal/cfg"
+	"naspanel/internal/display"
+	"naspanel/internal/drm"
 	"naspanel/internal/layout"
 	"naspanel/internal/logbuf"
 	"naspanel/internal/netdata"
 	"naspanel/internal/nodes"
-	"naspanel/internal/platform"
-	"naspanel/internal/raypanel"
+	"naspanel/internal/renderer"
 	"naspanel/internal/server"
-	"naspanel/internal/supervisor"
+	"naspanel/internal/telemetry"
 )
 
-// blockedExitWaiter：SIGINT/SIGTERM 后若主线程长时间卡在 raylib C（如 DRM Present），
-// context 虽已取消，但 Run 无法回到 Go 检查 stopFrame。此时在短延迟后 os.Exit，避免 SSH 下「^C 有回显却杀不掉」。
-// NASPANEL_BLOCKED_EXIT_MS=0 可关闭该行为（仅调试用，可能永远无法退出）。
-func blockedExitWaiter(ctx context.Context) (done func()) {
-	ms := 600
-	if v := os.Getenv("NASPANEL_BLOCKED_EXIT_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			ms = n
-		}
+func localDisplayURL(httpAddr string) string {
+	addr := strings.TrimSpace(httpAddr)
+	if addr == "" || addr == "-" {
+		addr = ":8090"
 	}
-	if ms <= 0 {
-		return func() {}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		port = "8090"
 	}
-	ch := make(chan struct{})
-	var once sync.Once
-	go func() {
-		<-ctx.Done()
-		t := time.NewTimer(time.Duration(ms) * time.Millisecond)
-		defer t.Stop()
-		select {
-		case <-t.C:
-			log.Printf("naspanel: DRM still blocked after %dms, forcing exit", ms)
-			os.Exit(0)
-		case <-ch:
-		}
-	}()
-	return func() { once.Do(func() { close(ch) }) }
+	return fmt.Sprintf("http://127.0.0.1:%s/display?renderer=1", port)
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	stopBlockedExit := blockedExitWaiter(ctx)
-	defer stopBlockedExit()
+
+	logRing := logbuf.New(2000)
+	log.SetOutput(io.MultiWriter(os.Stderr, logRing))
+	log.SetFlags(log.LstdFlags)
 
 	c := cfg.DefaultConfig()
 	cfg.ApplyEnv(&c)
 
-	layoutPath := c.LayoutPath
-	if layoutPath == "" {
-		layoutPath = filepath.Join("configs", "layout.json")
-	}
-	nodesPath := filepath.Join("configs", "nodes.json")
-	if v := os.Getenv("NASPANEL_NODES_PATH"); v != "" {
-		nodesPath = v
-	}
-	if err := os.MkdirAll(filepath.Dir(layoutPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(c.LayoutPath), 0o755); err != nil {
 		log.Printf("naspanel: mkdir layout dir: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(nodesPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(c.NodesPath), 0o755); err != nil {
 		log.Printf("naspanel: mkdir nodes dir: %v", err)
 	}
 
-	logRing := logbuf.New(2000)
-	log.SetOutput(io.MultiWriter(os.Stderr, logRing))
-
-	st := &layout.Store{}
-	loaded, err := layout.LoadFile(layoutPath)
-	if err != nil {
+	layoutStore := &layout.Store{}
+	if loaded, err := layout.LoadFile(c.LayoutPath); err != nil {
 		if os.IsNotExist(err) {
 			def := layout.DefaultLayout()
-			st.Put(def)
-			if err := layout.SaveFile(layoutPath, def); err != nil {
+			layoutStore.Put(def)
+			if err := layout.SaveFile(c.LayoutPath, def); err != nil {
 				log.Printf("naspanel: write default layout.json: %v", err)
 			}
 		} else {
-			log.Printf("naspanel: load layout failed, using default: %v", err)
-			st.Put(layout.DefaultLayout())
+			log.Printf("naspanel: load layout failed (%v), using default", err)
+			layoutStore.Put(layout.DefaultLayout())
 		}
 	} else {
-		st.Put(loaded)
+		layoutStore.Put(loaded)
 	}
 
-	ns := &nodes.Store{}
-	if nf, err := nodes.LoadFile(nodesPath); err != nil {
+	nodesStore := &nodes.Store{}
+	if nf, err := nodes.LoadFile(c.NodesPath); err != nil {
 		if os.IsNotExist(err) {
 			defN := nodes.DefaultFile()
-			ns.Put(defN)
-			if err := nodes.SaveFile(nodesPath, defN); err != nil {
+			nodesStore.Put(defN)
+			if err := nodes.SaveFile(c.NodesPath, defN); err != nil {
 				log.Printf("naspanel: write default nodes.json: %v", err)
 			}
 		} else {
-			log.Printf("naspanel: load nodes.json failed, using empty list: %v", err)
-			ns.Put(nodes.DefaultFile())
+			log.Printf("naspanel: load nodes.json failed (%v), using empty list", err)
+			nodesStore.Put(nodes.DefaultFile())
 		}
 	} else {
-		ns.Put(nf)
+		nodesStore.Put(nf)
 	}
 
-	cache := &netdata.ChartCache{TTL: 5 * time.Minute}
-	nf := ns.Get()
-	if n, ok := nf.First(); ok {
-		cache.SetClient(&netdata.Client{BaseURL: n.BaseURL(), APIKey: n.APIKey})
-	}
-	if c.HTTPListenAddr != "-" {
-		httpAddr := c.HTTPListenAddr
-		if httpAddr == "" {
-			httpAddr = ":8090"
-		}
-		if err := server.Start(ctx, server.Options{
-			Addr:        httpAddr,
-			LayoutPath:  layoutPath,
-			NodesPath:   nodesPath,
-			LayoutStore: st,
-			NodesStore:  ns,
-			ChartCache:  cache,
-			LogBuf:      logRing,
-		}); err != nil {
-			log.Printf("naspanel: HTTP server: %v", err)
-		}
-	}
+	cachePool := netdata.NewCachePool(5 * time.Minute)
+	telemetryEngine := telemetry.NewEngine(layoutStore, nodesStore, cachePool)
+	go telemetryEngine.Run(ctx)
 
-	disp := raypanel.NewDisplay()
-	sup := supervisor.New(c, supervisor.Callbacks{
-		OnYield: func() error {
-			disp.SuspendRender()
-			return platform.Chvt(c.TTYConsole)
-		},
-		OnRecover: func() error {
-			if err := platform.Chvt(c.TTYGUI); err != nil {
-				return err
-			}
-			disp.ResumeRender()
-			return nil
-		},
+	presenter := drm.Open(drm.Options{
+		Device:     c.DRMDevice,
+		Connector:  c.DRMConnector,
+		DisableDRM: c.DRMDisable,
 	})
-	go func() {
-		if err := sup.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("supervisor: %v", err)
-		}
+	defer func() {
+		log.Printf("naspanel: shutting down DRM presenter...")
+		_ = presenter.Close()
 	}()
 
-	opt := raypanel.Options{
-		Config:      c,
-		LayoutStore: st,
-		LayoutPath:  layoutPath,
-		NodesPath:   nodesPath,
-		NodeStore:   ns,
-		Display:     disp,
+	controller := display.NewController(layoutStore, presenter, c.RotateOverride, c.RotateDeg)
+	go controller.Run(ctx)
+
+	httpAddr := c.HTTPListenAddr
+	if httpAddr == "" || httpAddr == "-" {
+		httpAddr = ":8090"
 	}
-	if err := raypanel.Run(ctx, opt); err != nil && !errors.Is(err, context.Canceled) {
-		log.Printf("naspanel: exit: %v", err)
-		os.Exit(1)
+
+	renderSvc := renderer.NewService(renderer.Options{
+		ChromiumBin: c.ChromiumBin,
+		CDPPort:     c.CDPPort,
+		DisplayURL:  localDisplayURL(httpAddr),
+		LayoutStore: layoutStore,
+		Controller:  controller,
+		Presenter:   presenter,
+	})
+
+	if err := server.Start(ctx, server.Options{
+		Addr:        httpAddr,
+		LayoutPath:  c.LayoutPath,
+		NodesPath:   c.NodesPath,
+		LayoutStore: layoutStore,
+		NodesStore:  nodesStore,
+		CachePool:   cachePool,
+		Telemetry:   telemetryEngine,
+		Controller:  controller,
+		Renderer:    renderSvc,
+		LogBuf:      logRing,
+	}); err != nil {
+		log.Fatalf("naspanel: start http server: %v", err)
 	}
+
+	// Give the HTTP listener a brief moment to bind before Chromium navigates to /display.
+	time.Sleep(250 * time.Millisecond)
+
+	// Run Chromium headless capture -> DRM presenter until signal.
+	renderSvc.Run(ctx)
+	log.Printf("naspanel: stopped cleanly")
 }

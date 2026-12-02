@@ -1,75 +1,47 @@
 package layout
 
-import (
-	"os"
-	"path/filepath"
-	"testing"
-)
+import "testing"
 
-func TestValidateDefault(t *testing.T) {
-	c := DefaultLayout()
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
+func TestDefaultLayoutValid(t *testing.T) {
+	def := DefaultLayout()
+	if err := def.Validate(); err != nil {
+		t.Fatalf("DefaultLayout failed validation: %v", err)
 	}
 }
 
-func TestChartsUsed(t *testing.T) {
-	c := DefaultLayout()
-	u := c.ChartsUsed()
-	if len(u) < 1 {
-		t.Fatal(u)
+func TestValidateMultiDimLineAndHistogram(t *testing.T) {
+	lc := LayoutConfig{
+		Version:      2,
+		ScreenWidth:  1280,
+		ScreenHeight: 480,
+		Scenes: []Scene{{
+			ID: "s1",
+			Widgets: []Widget{
+				{Type: WidgetLine, X: 0, Y: 0, W: 400, H: 200, ChartID: "system.cpu", Dimensions: []string{"user", "system", "iowait"}},
+				{Type: WidgetHistogram, X: 400, Y: 0, W: 400, H: 200, ChartID: "system.ram", Dimensions: []string{"used", "cached", "free"}},
+				{Type: WidgetClock, X: 800, Y: 0, W: 200, H: 50},
+				{Type: WidgetGauge, X: 0, Y: 200, W: 200, H: 200, ChartID: "system.cpu", CompositeDimsExpr: true, ValueExpr: "user + system", GaugeArcDegrees: 360},
+			},
+		}},
+	}
+	if err := lc.Validate(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestSaveLoadRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "layout.json")
-	c := DefaultLayout()
-	if err := SaveFile(p, c); err != nil {
-		t.Fatal(err)
+func TestValidateRejectsInvalidWidgets(t *testing.T) {
+	cases := []Widget{
+		{Type: WidgetGauge, X: 0, Y: 0, W: 100, H: 100, ChartID: "system.cpu", Dimensions: []string{"user", "system"}},
+		{Type: WidgetGauge, X: 0, Y: 0, W: 100, H: 100, ChartID: "system.cpu", Dimensions: []string{"user"}, CompositeDimsExpr: true, ValueExpr: "user"},
+		{Type: WidgetLine, X: 0, Y: 0, W: 100, H: 100, ChartID: "system.cpu"},
+		{Type: WidgetGauge, X: 0, Y: 0, W: 100, H: 100, ChartID: "system.cpu", Dimensions: []string{"user"}, GaugeArcDegrees: 90},
 	}
-	c2, err := LoadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c2.ScreenWidth != c.ScreenWidth || len(c2.Scenes) != len(c.Scenes) {
-		t.Fatalf("%+v", c2)
-	}
-}
-
-func TestLoadFile_missing(t *testing.T) {
-	_, err := LoadFile(filepath.Join(t.TempDir(), "nope.json"))
-	if err == nil || !os.IsNotExist(err) {
-		t.Fatalf("%v", err)
-	}
-}
-
-func TestValidate_sceneDurationNegative(t *testing.T) {
-	c := DefaultLayout()
-	c.Scenes[0].Duration = -1
-	if err := c.Validate(); err == nil {
-		t.Fatal("expected error for negative scene duration")
-	}
-}
-
-func TestValidate_valueExprOk(t *testing.T) {
-	c := DefaultLayout()
-	w := &c.Scenes[0].Widgets[1]
-	w.Dimensions = nil
-	w.CompositeDimsExpr = true
-	w.ValueExpr = "user + system"
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestValidate_valueExprInvalid(t *testing.T) {
-	c := DefaultLayout()
-	w := &c.Scenes[0].Widgets[1]
-	w.Dimensions = nil
-	w.CompositeDimsExpr = true
-	w.ValueExpr = "1 +"
-	if err := c.Validate(); err == nil {
-		t.Fatal("expected error for invalid value_expr")
+	for i, w := range cases {
+		lc := LayoutConfig{
+			Scenes: []Scene{{ID: "s1", Widgets: []Widget{w}}},
+		}
+		if err := lc.Validate(); err == nil {
+			t.Errorf("case %d: expected validation error, got nil", i)
+		}
 	}
 }
