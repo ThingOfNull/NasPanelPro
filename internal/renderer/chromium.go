@@ -199,15 +199,20 @@ func (s *Service) runSession(ctx context.Context, bin string) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start chromium: %w", err)
 	}
-	defer func() {
-		cancelCmd()
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-
 	procDone := make(chan error, 1)
 	go func() {
 		procDone <- cmd.Wait()
+	}()
+
+	defer func() {
+		cancelCmd()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		select {
+		case <-procDone:
+		case <-time.After(2 * time.Second):
+		}
 	}()
 
 	// Wait for CDP endpoint to come up

@@ -16,6 +16,7 @@ interface AppState {
   statusKind: 'info' | 'ok' | 'error'
 
   setLayout: (l: LayoutConfig, recordHistory?: boolean) => void
+  applySavedLayoutPatch: (patch: Partial<LayoutConfig>) => void
   undo: () => void
   redo: () => void
   setNodes: (n: NetdataNode[]) => void
@@ -56,6 +57,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       const past = [...state.historyPast, structuredClone(state.layout)]
       if (past.length > MAX_HISTORY) past.shift()
       return { layout: next, historyPast: past, historyFuture: [] }
+    }),
+
+  applySavedLayoutPatch: (patch) =>
+    set((state) => {
+      if (!state.layout) return state
+      const wasClean = JSON.stringify(state.layout) === state.savedLayoutJson
+      const next = { ...state.layout, ...patch }
+      return {
+        layout: next,
+        savedLayoutJson: wasClean ? JSON.stringify(next) : state.savedLayoutJson,
+      }
     }),
 
   undo: () =>

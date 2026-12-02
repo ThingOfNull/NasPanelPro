@@ -17,25 +17,25 @@ function StatusBadge({
   if (r.ok) {
     const detail = [r.hostname, r.version, `${r.chart_count} charts`].filter(Boolean).join(' · ')
     return (
-      <div className="text-xs">
-        <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+      <div className="text-xs leading-tight">
+        <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
           {tOnline}
         </span>
-        <div className="text-[10px] text-slate-400 font-telemetry truncate max-w-[180px]" title={detail}>
+        <div className="text-[10.5px] text-slate-400 font-telemetry mt-0.5 whitespace-nowrap" title={detail}>
           {detail}
         </div>
       </div>
     )
   }
   return (
-    <div className="text-xs">
-      <span className="inline-flex items-center gap-1 text-rose-400 font-medium">
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
+    <div className="text-xs leading-tight">
+      <span className="inline-flex items-center gap-1.5 text-rose-400 font-medium">
+        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
         {tOffline}
       </span>
       {r.error && (
-        <div className="text-[10px] text-rose-400/80 truncate max-w-[180px]" title={r.error}>
+        <div className="text-[10.5px] text-rose-400/80 truncate max-w-[200px] mt-0.5" title={r.error}>
           {r.error}
         </div>
       )}
@@ -91,7 +91,8 @@ export default function DataSourcesSection() {
     }
   }
 
-  const inputCls = 'w-full bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-xs text-slate-100'
+  const inputCls =
+    'w-full h-8 bg-slate-900 border border-slate-700/80 rounded-md px-2.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500'
 
   return (
     <section className="space-y-4 border border-slate-800/90 rounded-2xl p-5 bg-slate-950/70">
@@ -110,17 +111,17 @@ export default function DataSourcesSection() {
       </div>
 
       <div className="overflow-x-auto border border-slate-800/80 rounded-xl">
-        <table className="w-full text-xs">
+        <table className="w-full text-xs border-collapse">
           <thead className="bg-slate-900/80 text-slate-400">
             <tr>
-              <th className="text-left p-2.5">{t('dataSources.colId')}</th>
-              <th className="text-left p-2.5">{t('dataSources.colName')}</th>
-              <th className="text-left p-2.5">{t('dataSources.colHost')}</th>
-              <th className="text-left p-2.5 w-24">{t('dataSources.colPort')}</th>
-              <th className="text-center p-2.5 w-16">{t('dataSources.colTls')}</th>
-              <th className="text-left p-2.5">{t('dataSources.colApiKey')}</th>
-              <th className="text-left p-2.5">{t('dataSources.colStatus')}</th>
-              <th className="p-2.5">{t('dataSources.colActions')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[92px]">{t('dataSources.colId')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[132px]">{t('dataSources.colName')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[144px]">{t('dataSources.colHost')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[90px]">{t('dataSources.colPort')}</th>
+              <th className="text-center p-2.5 whitespace-nowrap w-[56px]">{t('dataSources.colTls')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[128px]">{t('dataSources.colApiKey')}</th>
+              <th className="text-left p-2.5 whitespace-nowrap min-w-[196px]">{t('dataSources.colStatus')}</th>
+              <th className="text-right p-2.5 whitespace-nowrap min-w-[136px]">{t('dataSources.colActions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -150,7 +151,9 @@ export default function DataSourcesSection() {
                 <td className="p-2">
                   <input
                     type="number"
-                    className={`${inputCls} font-telemetry`}
+                    min={1}
+                    max={65535}
+                    className={`${inputCls} min-w-[74px] font-telemetry`}
                     value={n.port || 0}
                     onChange={(e) => update(i, { port: parseInt(e.target.value, 10) || 0 })}
                   />
@@ -158,7 +161,6 @@ export default function DataSourcesSection() {
                 <td className="p-2 text-center">
                   <input
                     type="checkbox"
-                    className="accent-sky-500"
                     checked={!!n.secure}
                     onChange={(e) => update(i, { secure: e.target.checked })}
                   />
@@ -180,19 +182,19 @@ export default function DataSourcesSection() {
                     tOffline={t('dataSources.offline')}
                   />
                 </td>
-                <td className="p-2 whitespace-nowrap space-x-1.5">
+                <td className="p-2 text-right whitespace-nowrap space-x-1.5">
                   <button
                     type="button"
                     disabled={busy === n.id}
                     onClick={() => testOne(n)}
-                    className="px-2.5 py-1 rounded-md bg-sky-900/70 hover:bg-sky-800 text-sky-200 disabled:opacity-50"
+                    className="h-8 px-2.5 rounded-md bg-sky-900/70 hover:bg-sky-800 text-sky-200 disabled:opacity-50"
                   >
                     {t('dataSources.test')}
                   </button>
                   <button
                     type="button"
                     onClick={() => remove(i)}
-                    className="px-2.5 py-1 rounded-md bg-rose-950/70 hover:bg-rose-900/80 text-rose-300"
+                    className="h-8 px-2.5 rounded-md bg-rose-950/70 hover:bg-rose-900/80 text-rose-300"
                   >
                     {t('dataSources.delete')}
                   </button>

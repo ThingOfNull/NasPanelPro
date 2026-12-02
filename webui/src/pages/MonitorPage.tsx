@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import {
@@ -17,16 +17,38 @@ import type { PanelThemeId } from '../types'
 
 export default function MonitorPage() {
   const { t, i18n } = useTranslation()
-  const { layout, setLayout, saveLayout, live, display, setDisplay, setStatus } = useAppStore()
+  const { layout, setLayout, applySavedLayoutPatch, saveLayout, live, display, setDisplay, setStatus } =
+    useAppStore()
   const [shotTick, setShotTick] = useState(0)
   const [shotOk, setShotOk] = useState(true)
   const [viewMode, setViewMode] = useState<'live' | 'framebuffer'>('live')
   const [busy, setBusy] = useState(false)
+  const [boxWidth, setBoxWidth] = useState(1120)
+  const [brightDraft, setBrightDraft] = useState<number | null>(null)
 
+  const frameBoxRef = useRef<HTMLDivElement | null>(null)
+  const brightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Measure preview container width accurately with ResizeObserver for 100% exact scaling
   useEffect(() => {
+    const el = frameBoxRef.current
+    if (!el) return
+    const update = () => {
+      const w = el.clientWidth
+      if (w > 0) setBoxWidth(w)
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  // Only poll physical screenshot when Framebuffer Mirror tab is active
+  useEffect(() => {
+    if (viewMode !== 'framebuffer') return
     const id = window.setInterval(() => setShotTick((x) => x + 1), 1500)
     return () => window.clearInterval(id)
-  }, [])
+  }, [viewMode])
 
   const sceneAction = async (
     action: 'next' | 'prev' | 'set' | 'toggle_pause',
@@ -36,7 +58,9 @@ export default function MonitorPage() {
     try {
       const st = await api.controlScene(action, index)
       setDisplay(st)
-      setTimeout(() => setShotTick((x) => x + 1), 350)
+      if (viewMode === 'framebuffer') {
+        setTimeout(() => setShotTick((x) => x + 1), 400)
+      }
     } catch (e) {
       setStatus(String(e), 'error')
     } finally {
@@ -49,9 +73,7 @@ export default function MonitorPage() {
     try {
       const st = await api.setRotation(deg, autoRotate, true)
       setDisplay(st)
-      if (layout) {
-        setLayout({ ...layout, layout_rotation: deg, auto_rotate: autoRotate }, false)
-      }
+      applySavedLayoutPatch({ layout_rotation: deg, auto_rotate: autoRotate })
       setStatus(
         autoRotate
           ? t('monitor.rotatedAuto')
@@ -65,14 +87,32 @@ export default function MonitorPage() {
     }
   }
 
-  const applyBrightness = async (val: number) => {
+  const commitBrightness = async (val: number, persist: boolean) => {
     try {
-      const st = await api.setBrightness(val, true)
+      const st = await api.setBrightness(val, persist)
       setDisplay(st)
-      if (layout) setLayout({ ...layout, brightness: val }, false)
+      if (persist) {
+        applySavedLayoutPatch({ brightness: val })
+      } else if (layout) {
+        setLayout({ ...layout, brightness: val }, false)
+      }
     } catch (e) {
       setStatus(String(e), 'error')
     }
+  }
+
+  const onBrightnessInput = (val: number) => {
+    setBrightDraft(val)
+    if (brightTimerRef.current) clearTimeout(brightTimerRef.current)
+    brightTimerRef.current = setTimeout(() => {
+      void commitBrightness(val, false)
+    }, 100)
+  }
+
+  const onBrightnessCommit = (val: number) => {
+    if (brightTimerRef.current) clearTimeout(brightTimerRef.current)
+    setBrightDraft(null)
+    void commitBrightness(val, true)
   }
 
   const applyTheme = async (themeId: PanelThemeId) => {
@@ -81,7 +121,9 @@ export default function MonitorPage() {
     setLayout(next, false)
     try {
       await saveLayout()
-      setTimeout(() => setShotTick((x) => x + 1), 350)
+      if (viewMode === 'framebuffer') {
+        setTimeout(() => setShotTick((x) => x + 1), 400)
+      }
     } catch (e) {
       setStatus(String(e), 'error')
     }
@@ -89,15 +131,17 @@ export default function MonitorPage() {
 
   const stageW = layout?.screen_width || 1280
   const stageH = layout?.screen_height || 480
+  const previewScale = Math.min(1, boxWidth / stageW)
   const activeIdx = display?.scene_index ?? 0
   const drm = display?.drm
+  const sliderBrightness = brightDraft ?? layout?.brightness ?? 100
 
   return (
     <div className="max-w-7xl mx-auto p-5 space-y-5">
       {/* Top Preview Card */}
       <section className="rounded-2xl border border-slate-800/90 bg-slate-950/80 overflow-hidden shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-800/80 bg-slate-900/60">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <span className="text-sm font-semibold text-slate-100">{t('monitor.title')}</span>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -132,6 +176,7 @@ export default function MonitorPage() {
                 className={`px-2.5 py-1 rounded-md transition-colors ${viewMode === 'framebuffer' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'}`}
                 onClick={() => {
                   setViewMode('framebuffer')
+                  setShotOk(true)
                   setShotTick((x) => x + 1)
                 }}
               >
@@ -149,56 +194,59 @@ export default function MonitorPage() {
           </div>
         </div>
 
-        {/* Display Surface Frame */}
+        {/* Display Surface Frame — pixel-exact ResizeObserver scaling */}
         <div className="p-5 flex justify-center items-center bg-[#03050a]">
           <div
-            className="relative rounded-xl overflow-hidden border border-slate-700/70 shadow-[0_0_60px_-20px_rgba(56,189,248,0.25)] max-w-full"
-            style={{ aspectRatio: `${stageW} / ${stageH}`, width: '100%', maxWidth: 1120 }}
+            ref={frameBoxRef}
+            className="w-full max-w-[1120px] flex justify-center"
           >
-            {viewMode === 'live' && layout ? (
-              <div
-                className="w-full h-full flex items-center justify-center overflow-hidden"
-                style={{ containerType: 'inline-size' }}
-              >
+            <div
+              className="relative rounded-xl overflow-hidden border border-slate-700/70 shadow-[0_0_60px_-20px_rgba(56,189,248,0.25)] bg-black"
+              style={{
+                width: Math.round(stageW * previewScale),
+                height: Math.round(stageH * previewScale),
+              }}
+            >
+              {viewMode === 'live' && layout ? (
                 <div
                   style={{
                     width: stageW,
                     height: stageH,
-                    transform: `scale(calc(100cqw / ${stageW}))`,
-                    transformOrigin: 'center center',
+                    transform: `scale(${previewScale})`,
+                    transformOrigin: 'top left',
                   }}
                 >
                   <PanelCanvas layout={layout} sceneIndex={activeIdx} live={live} showSceneDots={true} />
                 </div>
-              </div>
-            ) : (
-              <div className="w-full h-full bg-black flex items-center justify-center relative">
-                {shotOk ? (
-                  <img
-                    src={`/api/display/screenshot?t=${shotTick}`}
-                    alt="Physical screen output"
-                    className="w-full h-full object-contain"
-                    onError={() => setShotOk(false)}
-                    onLoad={() => setShotOk(true)}
-                  />
-                ) : (
-                  <div className="text-center space-y-2 p-6">
-                    <div className="text-sm text-slate-400">{t('monitor.mirrorUnavailable')}</div>
-                    <button
-                      type="button"
-                      className="px-3 py-1 rounded bg-slate-800 text-xs text-slate-200 hover:bg-slate-700"
-                      onClick={() => {
-                        setShotOk(true)
-                        setShotTick((x) => x + 1)
-                      }}
-                    >
-                      <IconRefresh size={13} className="inline mr-1" />
-                      {t('monitor.retry')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+              ) : (
+                <div className="w-full h-full bg-black flex items-center justify-center relative">
+                  {shotOk ? (
+                    <img
+                      src={`/api/display/screenshot?t=${shotTick}`}
+                      alt="Physical screen output"
+                      className="w-full h-full object-contain"
+                      onError={() => setShotOk(false)}
+                      onLoad={() => setShotOk(true)}
+                    />
+                  ) : (
+                    <div className="text-center space-y-2 p-6">
+                      <div className="text-sm text-slate-400">{t('monitor.mirrorUnavailable')}</div>
+                      <button
+                        type="button"
+                        className="px-3 py-1 rounded bg-slate-800 text-xs text-slate-200 hover:bg-slate-700"
+                        onClick={() => {
+                          setShotOk(true)
+                          setShotTick((x) => x + 1)
+                        }}
+                      >
+                        <IconRefresh size={13} className="inline mr-1" />
+                        {t('monitor.retry')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -234,7 +282,6 @@ export default function MonitorPage() {
             </button>
           </div>
 
-          {/* Direct Scene Pills */}
           <div className="flex flex-wrap items-center gap-1.5">
             {layout?.scenes.map((sc, i) => (
               <button
@@ -262,7 +309,7 @@ export default function MonitorPage() {
             <IconRotate size={16} className="text-sky-400" />
             {t('monitor.instantRotate')}
           </div>
-          <p className="text-xs text-slate-500">{t('monitor.instantRotateHint')}</p>
+          <p className="text-xs text-slate-500 leading-relaxed">{t('monitor.instantRotateHint')}</p>
           <div className="grid grid-cols-5 gap-1.5">
             <button
               type="button"
@@ -305,7 +352,7 @@ export default function MonitorPage() {
               {t('monitor.brightnessAndTheme')}
             </div>
             <span className="font-telemetry text-xs text-sky-300">
-              {display?.effective_brightness ?? layout?.brightness ?? 100}%
+              {brightDraft ?? display?.effective_brightness ?? layout?.brightness ?? 100}%
               {display?.night_mode_active ? ' · Night' : ''}
             </span>
           </div>
@@ -314,11 +361,13 @@ export default function MonitorPage() {
             min={10}
             max={100}
             step={5}
-            value={layout?.brightness ?? 100}
-            onChange={(e) => applyBrightness(parseInt(e.target.value, 10))}
-            className="w-full accent-sky-400"
+            value={sliderBrightness}
+            onChange={(e) => onBrightnessInput(parseInt(e.target.value, 10))}
+            onPointerUp={(e) => onBrightnessCommit(parseInt((e.target as HTMLInputElement).value, 10))}
+            onKeyUp={(e) => onBrightnessCommit(parseInt((e.target as HTMLInputElement).value, 10))}
+            className="w-full accent-sky-400 cursor-pointer"
           />
-          <div className="flex flex-wrap gap-1.5 pt-1">
+          <div className="grid grid-cols-3 gap-1.5 pt-1">
             {(Object.keys(PANEL_THEMES) as PanelThemeId[]).map((tid) => {
               const th = PANEL_THEMES[tid]
               const active = (layout?.theme || 'obsidian') === tid
@@ -327,17 +376,17 @@ export default function MonitorPage() {
                   key={tid}
                   type="button"
                   onClick={() => applyTheme(tid)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border transition-all ${
+                  className={`inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] border transition-all truncate ${
                     active
-                      ? 'bg-slate-800 text-white border-sky-500/60'
+                      ? 'bg-slate-800 text-white border-sky-500/60 shadow-[0_0_10px_-3px_rgba(56,189,248,0.5)]'
                       : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-slate-200'
                   }`}
                 >
                   <span
-                    className="w-2.5 h-2.5 rounded-full border border-white/20"
+                    className="w-2 h-2 rounded-full border border-white/25 shrink-0"
                     style={{ backgroundColor: th.accent }}
                   />
-                  {i18n.language === 'zh' ? th.nameZh : th.name}
+                  <span className="truncate">{i18n.language === 'zh' ? th.nameZh : th.name}</span>
                 </button>
               )
             })}
@@ -345,7 +394,7 @@ export default function MonitorPage() {
         </section>
 
         {/* Hardware DRM Diagnostics */}
-        <section className="rounded-xl border border-slate-800/90 bg-slate-950/80 p-4 space-y-2">
+        <section className="rounded-xl border border-slate-800/90 bg-slate-950/80 p-4 space-y-2.5">
           <div className="text-sm font-semibold text-slate-200">{t('monitor.hwDiag')}</div>
           <dl className="grid grid-cols-2 gap-y-1.5 text-xs">
             <dt className="text-slate-500">{t('monitor.backend')}</dt>

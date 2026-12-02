@@ -33,7 +33,10 @@ export function ProgressWidget({
     return (
       <WidgetCard widget={widget} theme={theme} accentColor={color} alertLevel={level} showHeader={!widget.hide_label}>
         <div className="w-full h-full flex flex-col items-center justify-between py-2.5 px-2 gap-1.5">
-          <span className="font-telemetry text-xs font-bold" style={{ color: theme.textPrimary }}>
+          <span
+            className="font-telemetry text-xs font-bold truncate max-w-full"
+            style={{ color: level === 'normal' ? theme.textPrimary : color }}
+          >
             {formatted}
           </span>
           <div
@@ -43,9 +46,9 @@ export function ProgressWidget({
             <div
               className="w-full rounded-full"
               style={{
-                height: `${Math.max(4, pct)}%`,
+                height: `${ratio > 0 ? Math.max(4, pct) : 0}%`,
                 background: `linear-gradient(0deg, ${color}99 0%, ${color} 100%)`,
-                boxShadow: `0 0 12px ${color}88`,
+                boxShadow: ratio > 0 ? `0 0 12px ${color}88` : 'none',
               }}
             />
           </div>
@@ -57,9 +60,10 @@ export function ProgressWidget({
     )
   }
 
+  const compact = widget.h <= 56
   return (
     <WidgetCard widget={widget} theme={theme} accentColor={color} alertLevel={level} showHeader={false}>
-      <div className="w-full h-full flex flex-col justify-center px-3.5 py-2 gap-2">
+      <div className={`w-full h-full flex flex-col justify-center px-3.5 ${compact ? 'py-1.5 gap-1.5' : 'py-2 gap-2'}`}>
         <div className="flex items-baseline justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span

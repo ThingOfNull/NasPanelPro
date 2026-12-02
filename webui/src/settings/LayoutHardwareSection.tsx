@@ -44,16 +44,19 @@ export default function LayoutHardwareSection() {
   }
 
   const nm = layout.night_mode ?? { enabled: false, start_hour: 23, end_hour: 7, brightness: 30 }
-  const inputCls = 'block w-full mt-1 bg-slate-900 border border-slate-700/80 rounded-md px-2.5 py-1.5 text-xs text-slate-100'
+  const inputCls =
+    'w-full h-8 bg-slate-900 border border-slate-700/80 rounded-md px-2.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500'
+  const selectCls = `${inputCls} ui-select`
+  const lblCls = 'flex flex-col gap-1.5 text-xs text-slate-400'
 
   return (
     <div className="space-y-5">
       {/* Canvas & Display */}
       <section className="space-y-4 border border-slate-800/90 rounded-2xl p-5 bg-slate-950/70">
         <h2 className="text-base font-semibold text-slate-100">{t('layoutHw.canvasTitle')}</h2>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.width')}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 items-end">
+          <label className={lblCls}>
+            <span>{t('layoutHw.width')}</span>
             <input
               type="number"
               className={`${inputCls} font-telemetry`}
@@ -63,8 +66,8 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.height')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.height')}</span>
             <input
               type="number"
               className={`${inputCls} font-telemetry`}
@@ -74,10 +77,10 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.rotation')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.rotation')}</span>
             <select
-              className={inputCls}
+              className={selectCls}
               value={layout.layout_rotation ?? 0}
               onChange={(e) =>
                 setLayout(
@@ -96,8 +99,8 @@ export default function LayoutHardwareSection() {
               <option value={270}>270° (CCW)</option>
             </select>
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.switchInterval')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.switchInterval')}</span>
             <input
               type="number"
               step="1"
@@ -109,8 +112,8 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.refreshMs')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.refreshMs')}</span>
             <input
               type="number"
               step="100"
@@ -123,10 +126,10 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.transition')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.transition')}</span>
             <select
-              className={inputCls}
+              className={selectCls}
               value={layout.transition ?? 'fade'}
               onChange={(e) => setLayout({ ...layout, transition: e.target.value }, false)}
             >
@@ -134,10 +137,10 @@ export default function LayoutHardwareSection() {
               <option value="none">{t('layoutHw.transitionNone')}</option>
             </select>
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.theme')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.theme')}</span>
             <select
-              className={inputCls}
+              className={selectCls}
               value={layout.theme ?? 'obsidian'}
               onChange={(e) => setLayout({ ...layout, theme: e.target.value as PanelThemeId }, false)}
             >
@@ -148,26 +151,30 @@ export default function LayoutHardwareSection() {
               ))}
             </select>
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.brightness')} ({layout.brightness ?? 100}%)
-            <input
-              type="range"
-              min={10}
-              max={100}
-              step={5}
-              className="block w-full mt-2.5 accent-sky-400"
-              value={layout.brightness ?? 100}
-              onChange={(e) =>
-                setLayout({ ...layout, brightness: parseInt(e.target.value, 10) }, false)
-              }
-            />
+          <label className={lblCls}>
+            <span className="flex items-center justify-between">
+              <span>{t('layoutHw.brightness')}</span>
+              <span className="font-telemetry text-sky-400">{layout.brightness ?? 100}%</span>
+            </span>
+            <div className="h-8 flex items-center">
+              <input
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                className="w-full accent-sky-400 cursor-pointer"
+                value={layout.brightness ?? 100}
+                onChange={(e) =>
+                  setLayout({ ...layout, brightness: parseInt(e.target.value, 10) }, false)
+                }
+              />
+            </div>
           </label>
         </div>
 
         <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
           <input
             type="checkbox"
-            className="accent-sky-500"
             checked={layout.auto_rotate !== false}
             onChange={(e) => setLayout({ ...layout, auto_rotate: e.target.checked }, false)}
           />
@@ -182,7 +189,6 @@ export default function LayoutHardwareSection() {
           <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
             <input
               type="checkbox"
-              className="accent-sky-500"
               checked={nm.enabled}
               onChange={(e) =>
                 setLayout({ ...layout, night_mode: { ...nm, enabled: e.target.checked } }, false)
@@ -191,9 +197,9 @@ export default function LayoutHardwareSection() {
             {t('layoutHw.nightModeEnable')}
           </label>
         </div>
-        <div className="grid grid-cols-3 gap-3">
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.nightStart')}
+        <div className="grid grid-cols-3 gap-4">
+          <label className={lblCls}>
+            <span>{t('layoutHw.nightStart')}</span>
             <input
               type="number"
               min={0}
@@ -208,8 +214,8 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.nightEnd')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.nightEnd')}</span>
             <input
               type="number"
               min={0}
@@ -224,8 +230,8 @@ export default function LayoutHardwareSection() {
               }
             />
           </label>
-          <label className="text-xs text-slate-400">
-            {t('layoutHw.nightBrightness')}
+          <label className={lblCls}>
+            <span>{t('layoutHw.nightBrightness')}</span>
             <input
               type="number"
               min={10}
@@ -257,7 +263,7 @@ export default function LayoutHardwareSection() {
                 type="number"
                 min={0}
                 step="1"
-                className="w-28 bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 font-telemetry"
+                className="w-28 h-8 bg-slate-900 border border-slate-700/80 rounded-md px-2.5 font-telemetry text-slate-100 focus:outline-none focus:border-sky-500"
                 value={sc.duration ?? ''}
                 placeholder={t('layoutHw.durationPlaceholder')}
                 onChange={(e) => {
@@ -281,7 +287,7 @@ export default function LayoutHardwareSection() {
           <button
             type="button"
             onClick={refreshLogs}
-            className="text-xs px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200"
+            className="text-xs px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
           >
             {t('layoutHw.logsRefresh')}
           </button>

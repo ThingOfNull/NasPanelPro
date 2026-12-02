@@ -236,7 +236,8 @@ export default function EditorPage() {
 
   const [sceneIdx, setSceneIdx] = useState(0)
   const [sel, setSel] = useState<{ si: number; wi: number } | null>(null)
-  const [scale, setScale] = useState(0.82)
+  const [scale, setScale] = useState(0.68)
+  const [autoFit, setAutoFit] = useState(true)
   const [chartNodeId, setChartNodeId] = useState('')
   const [searchQ, setSearchQ] = useState('')
   const [allRows, setAllRows] = useState<ChartDiscoveryRow[]>([])
@@ -248,6 +249,9 @@ export default function EditorPage() {
   const workerRef = useRef<Worker | null>(null)
   const searchT = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previewT = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stageViewportRef = useRef<HTMLDivElement | null>(null)
+  const listBoxRef = useRef<HTMLDivElement | null>(null)
+  const presetRef = useRef<HTMLDivElement | null>(null)
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
 
@@ -455,6 +459,10 @@ export default function EditorPage() {
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault()
         const next = structuredClone(layout)
+        if (!next.scenes[sel.si]?.widgets[sel.wi]) {
+          setSel(null)
+          return
+        }
         next.scenes[sel.si].widgets.splice(sel.wi, 1)
         setLayout(next, true)
         setSel(null)
@@ -463,7 +471,12 @@ export default function EditorPage() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault()
         const next = structuredClone(layout)
-        const clone = structuredClone(next.scenes[sel.si].widgets[sel.wi])
+        const src = next.scenes[sel.si]?.widgets[sel.wi]
+        if (!src) {
+          setSel(null)
+          return
+        }
+        const clone = structuredClone(src)
         clone.id = newWidgetId()
         clone.x += 16
         clone.y += 16
@@ -489,13 +502,62 @@ export default function EditorPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [layout, sel, undo, redo, setLayout, saveLayoutValidated])
 
-  const [listH, setListH] = useState(420)
+  // Close presets dropdown on outside click or Escape
   useEffect(() => {
-    const fn = () => setListH(Math.max(220, window.innerHeight - 255))
-    fn()
-    window.addEventListener('resize', fn)
-    return () => window.removeEventListener('resize', fn)
-  }, [])
+    if (!presetOpen) return
+    const onPointerDown = (e: PointerEvent) => {
+      if (presetRef.current && !presetRef.current.contains(e.target as Node)) {
+        setPresetOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPresetOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [presetOpen])
+
+  // Accurately measure left Metric Explorer list container via ResizeObserver
+  const [listH, setListH] = useState(360)
+  const hasLayout = Boolean(layout)
+  useEffect(() => {
+    if (!hasLayout) return
+    const el = listBoxRef.current
+    if (!el) return
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height ?? 0
+      if (h > 40) setListH(Math.floor(h))
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasLayout])
+
+  // Auto-fit canvas scale to available center stage viewport
+  const layoutStageW = layout?.screen_width || 1280
+  const layoutStageH = layout?.screen_height || 480
+  const computeFitScale = useCallback(() => {
+    const el = stageViewportRef.current
+    if (!el) return 0.65
+    const availW = Math.max(200, el.clientWidth - 40)
+    const availH = Math.max(160, el.clientHeight - 60)
+    const raw = Math.min(availW / layoutStageW, availH / layoutStageH, 1)
+    return Math.max(0.3, Math.floor(raw * 100) / 100)
+  }, [layoutStageW, layoutStageH])
+
+  useEffect(() => {
+    if (!hasLayout || !autoFit) return
+    const el = stageViewportRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => {
+      setScale(computeFitScale())
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [hasLayout, autoFit, computeFitScale])
 
   const onDragEnd = (e: DragEndEvent) => {
     const id = String(e.active.id)
@@ -535,11 +597,12 @@ export default function EditorPage() {
       progress: { w: 360, h: 64, label: 'CPU', chart_id: 'system.cpu', dimensions: ['user'], unit: 'percent', min: 0, max: 100, color: '#34d399' },
       histogram: { w: 360, h: 184, label: '负载分布', chart_id: 'system.load', dimensions: ['load1', 'load5', 'load15'], unit: 'none' },
     }
+    const existing = next.scenes[si].widgets.length
     const w: Widget = {
       id: newWidgetId(),
       type,
-      x: snap(40),
-      y: snap(80),
+      x: snap(32 + (existing % 6) * 24),
+      y: snap(64 + (existing % 4) * 24),
       w: 240,
       h: 120,
       show_border: true,
@@ -661,7 +724,10 @@ export default function EditorPage() {
   const activePreview = selectedKey ? draftPreviews[selectedKey] ?? live.widgets?.[selectedKey] : undefined
 
   const inputCls =
-    'w-full bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-xs text-slate-100 focus:outline-none focus:border-sky-500'
+    'w-full h-8 bg-slate-900 border border-slate-700/80 rounded-md px-2 text-xs text-slate-100 focus:outline-none focus:border-sky-500'
+  const selectCls = `${inputCls} ui-select`
+  const textareaCls =
+    'w-full bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500'
 
   return (
     <DndContext sensors={sensors} onDragEnd={onDragEnd}>
@@ -671,7 +737,7 @@ export default function EditorPage() {
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[11px] text-slate-500 font-medium">{t('editor.scene')}</span>
             <select
-              className="bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1 text-xs text-slate-100"
+              className="ui-select h-7 bg-slate-900 border border-slate-700 rounded-md pl-2.5 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
               value={safeSceneIdx}
               onChange={(e) => {
                 setSceneIdx(parseInt(e.target.value, 10))
@@ -687,7 +753,7 @@ export default function EditorPage() {
             <button
               type="button"
               onClick={addScene}
-              className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 flex items-center gap-1"
+              className="h-7 px-2 rounded-md bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700 inline-flex items-center gap-1"
             >
               <IconPlus size={13} />
               {t('editor.addScene')}
@@ -695,14 +761,14 @@ export default function EditorPage() {
             <button
               type="button"
               onClick={renameScene}
-              className="px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 border border-slate-800"
+              className="h-7 px-2 rounded-md bg-slate-900 hover:bg-slate-800 text-xs text-slate-300 border border-slate-800 inline-flex items-center"
             >
               {t('editor.renameScene')}
             </button>
             <button
               type="button"
               onClick={duplicateScene}
-              className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800"
+              className="h-7 w-7 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 inline-flex items-center justify-center"
               title={t('editor.duplicateScene')}
             >
               <IconCopy size={13} />
@@ -711,7 +777,7 @@ export default function EditorPage() {
               <button
                 type="button"
                 onClick={deleteScene}
-                className="p-1.5 rounded-md bg-slate-900 hover:bg-rose-950/70 text-slate-400 hover:text-rose-400 border border-slate-800"
+                className="h-7 w-7 rounded-md bg-slate-900 hover:bg-rose-950/70 text-slate-400 hover:text-rose-400 border border-slate-800 inline-flex items-center justify-center"
                 title={t('editor.deleteScene')}
               >
                 <IconTrash size={13} />
@@ -725,7 +791,7 @@ export default function EditorPage() {
               type="button"
               disabled={historyPast.length === 0}
               onClick={undo}
-              className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-35"
+              className="h-7 w-7 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-35 inline-flex items-center justify-center"
               title="Undo (Ctrl+Z)"
             >
               <IconUndo size={14} />
@@ -734,18 +800,18 @@ export default function EditorPage() {
               type="button"
               disabled={historyFuture.length === 0}
               onClick={redo}
-              className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-35"
+              className="h-7 w-7 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 disabled:opacity-35 inline-flex items-center justify-center"
               title="Redo (Ctrl+Shift+Z)"
             >
               <IconRedo size={14} />
             </button>
 
             {/* Templates Dropdown */}
-            <div className="relative">
+            <div ref={presetRef} className="relative">
               <button
                 type="button"
                 onClick={() => setPresetOpen((v) => !v)}
-                className="px-2.5 py-1 rounded-md bg-indigo-950/70 hover:bg-indigo-900/70 text-xs text-indigo-300 border border-indigo-700/50 flex items-center gap-1"
+                className="h-7 px-2.5 rounded-md bg-indigo-950/70 hover:bg-indigo-900/70 text-xs text-indigo-300 border border-indigo-700/50 inline-flex items-center gap-1"
               >
                 <IconSparkles size={13} />
                 {t('editor.presets')}
@@ -779,22 +845,53 @@ export default function EditorPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
-            <label className="text-xs text-slate-400 flex items-center gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-1.5 text-xs text-slate-400">
               <span>{t('editor.scale')}</span>
               <input
                 type="range"
-                min={0.35}
+                min={0.3}
                 max={1.5}
-                step={0.05}
+                step={0.01}
                 value={scale}
-                onChange={(e) => setScale(parseFloat(e.target.value))}
-                className="w-24 accent-sky-400"
+                onChange={(e) => {
+                  setAutoFit(false)
+                  setScale(parseFloat(e.target.value))
+                }}
+                className="w-20 accent-sky-400"
               />
               <span className="w-9 text-right font-telemetry text-slate-300">
                 {Math.round(scale * 100)}%
               </span>
-            </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoFit(true)
+                  setScale(computeFitScale())
+                }}
+                className={`px-2 py-0.5 rounded text-[11px] border transition-colors ${
+                  autoFit
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {t('editor.fitZoom')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoFit(false)
+                  setScale(1)
+                }}
+                className={`px-1.5 py-0.5 rounded text-[11px] font-telemetry border transition-colors ${
+                  !autoFit && Math.abs(scale - 1) < 0.01
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                1:1
+              </button>
+            </div>
 
             <button
               type="button"
@@ -814,13 +911,13 @@ export default function EditorPage() {
 
         <div className="flex flex-1 min-h-0">
           {/* ── Left: Netdata Metric Explorer ── */}
-          <aside className="w-72 border-r border-slate-800/90 flex flex-col shrink-0 bg-slate-950/90">
-            <div className="p-2.5 border-b border-slate-800/80 space-y-2">
+          <aside className="w-64 border-r border-slate-800/90 flex flex-col shrink-0 bg-slate-950/90">
+            <div className="p-2.5 border-b border-slate-800/80 space-y-2 shrink-0">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                 {t('editor.metricNodeHint')}
               </div>
               <select
-                className={inputCls}
+                className={selectCls}
                 value={chartNodeId}
                 onChange={(e) => setChartNodeId(e.target.value)}
               >
@@ -841,7 +938,7 @@ export default function EditorPage() {
                 {t('editor.chartListStats', { filtered: filteredIdx.length, total: allRows.length })}
               </div>
             </div>
-            <div className="flex-1 min-h-0">
+            <div ref={listBoxRef} className="flex-1 min-h-0 overflow-hidden">
               {filteredIdx.length > 0 ? (
                 <List height={listH} itemCount={filteredIdx.length} itemSize={30} width="100%">
                   {renderChartRow}
@@ -850,14 +947,15 @@ export default function EditorPage() {
                 <div className="p-3 text-xs text-slate-500 leading-relaxed">{t('editor.noChartData')}</div>
               )}
             </div>
-            <div className="p-2.5 border-t border-slate-800/80 text-[10px] text-slate-500 leading-snug">
+            <div className="p-2.5 border-t border-slate-800/80 bg-slate-950 shrink-0 text-[10px] text-slate-500 leading-snug">
               {t('editor.bindHint')}
             </div>
           </aside>
 
           {/* ── Center: True 100% WYSIWYG PanelCanvas Stage ── */}
           <div
-            className="flex-1 overflow-auto p-6 flex justify-center items-start"
+            ref={stageViewportRef}
+            className="flex-1 min-w-0 overflow-auto p-5 flex"
             style={{
               backgroundColor: '#03050a',
               backgroundImage: 'radial-gradient(rgba(148,163,184,0.12) 1px, transparent 0)',
@@ -865,12 +963,12 @@ export default function EditorPage() {
             }}
             onClick={() => setSel(null)}
           >
-            <div className="flex flex-col items-center gap-2">
+            <div className="m-auto flex flex-col items-center gap-2 shrink-0">
               <div className="text-[11px] font-telemetry text-slate-500">
-                {stageW} × {stageH} px · 1:1 WYSIWYG
+                {stageW} × {stageH} px · 1:1 WYSIWYG · {Math.round(scale * 100)}%
               </div>
               <div
-                className="relative shadow-[0_0_80px_-20px_rgba(56,189,248,0.28)] border border-slate-700/80 rounded-sm overflow-hidden"
+                className="relative shadow-[0_0_80px_-20px_rgba(56,189,248,0.28)] border border-slate-700/80 rounded-sm overflow-hidden shrink-0"
                 style={{ width: stageW * scale, height: stageH * scale }}
               >
                 <div
@@ -905,7 +1003,7 @@ export default function EditorPage() {
           </div>
 
           {/* ── Right: Widget Palette + Properties Inspector ── */}
-          <aside className="w-80 border-l border-slate-800/90 flex flex-col shrink-0 bg-slate-950/90">
+          <aside className="w-[300px] border-l border-slate-800/90 flex flex-col shrink-0 bg-slate-950/90">
             <div className="p-2.5 border-b border-slate-800/80">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
                 {t('editor.addToScene')}
@@ -952,7 +1050,7 @@ export default function EditorPage() {
                     <PropGroup title={t('editor.groupDataBinding')}>
                       <PropLabel label="node_id">
                         <select
-                          className={inputCls}
+                          className={selectCls}
                           value={selectedW.node_id ?? ''}
                           onChange={(e) => updateSelected({ node_id: e.target.value || undefined })}
                         >
@@ -1065,7 +1163,7 @@ export default function EditorPage() {
                             <PropLabel label={t('editor.valueExprLabel')}>
                               <textarea
                                 rows={widgetAllowsMultiExpr(selectedW.type) ? 4 : 2}
-                                className={`${inputCls} font-mono leading-snug`}
+                                className={`${textareaCls} font-mono leading-snug`}
                                 placeholder={t('editor.valueExprPlaceholder')}
                                 value={selectedW.value_expr ?? ''}
                                 onChange={(e) =>
@@ -1110,19 +1208,20 @@ export default function EditorPage() {
                   {/* Geometry & Widget-specific options */}
                   <PropGroup title={t('editor.groupLayout')}>
                     <PropLabel label={t('editor.xywh')}>
-                      <div className="grid grid-cols-4 gap-1">
+                      <div className="grid grid-cols-4 gap-1.5">
                         {(['x', 'y', 'w', 'h'] as const).map((k) => (
-                          <div key={k} className="relative">
-                            <span className="absolute left-1.5 top-0.5 text-[9px] uppercase text-slate-500">
+                          <div key={k} className="flex flex-col gap-0.5">
+                            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-500 pl-0.5">
                               {k}
                             </span>
                             <input
                               type="number"
-                              className="w-full bg-slate-900 border border-slate-700/80 rounded pt-3.5 pb-0.5 px-1.5 text-xs font-telemetry"
+                              className="w-full h-7 bg-slate-900 border border-slate-700/80 rounded-md px-1.5 text-xs font-telemetry text-slate-100 focus:outline-none focus:border-sky-500"
                               value={Math.round(selectedW[k])}
-                              onChange={(e) =>
-                                updateSelected({ [k]: parseFloat(e.target.value) || 0 } as Partial<Widget>)
-                              }
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value)
+                                updateSelected({ [k]: Number.isFinite(v) ? v : 0 } as Partial<Widget>)
+                              }}
                             />
                           </div>
                         ))}
@@ -1132,7 +1231,7 @@ export default function EditorPage() {
                     {selectedW.type === 'gauge' && (
                       <PropLabel label={t('editor.gaugeArc')}>
                         <select
-                          className={inputCls}
+                          className={selectCls}
                           value={selectedW.gauge_arc_degrees ?? 270}
                           onChange={(e) =>
                             updateSelected({ gauge_arc_degrees: parseInt(e.target.value, 10) })
@@ -1253,7 +1352,7 @@ export default function EditorPage() {
                     <div className="grid grid-cols-2 gap-1.5">
                       <PropLabel label={t('editor.cardStyle')}>
                         <select
-                          className={inputCls}
+                          className={selectCls}
                           value={selectedW.card_style ?? 'glass'}
                           onChange={(e) => updateSelected({ card_style: e.target.value as CardStyle })}
                         >
@@ -1269,11 +1368,10 @@ export default function EditorPage() {
                           className={inputCls}
                           placeholder="auto"
                           value={selectedW.font_size ?? ''}
-                          onChange={(e) =>
-                            updateSelected({
-                              font_size: e.target.value ? parseFloat(e.target.value) : undefined,
-                            })
-                          }
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value)
+                            updateSelected({ font_size: e.target.value !== '' && Number.isFinite(v) ? v : undefined })
+                          }}
                         />
                       </PropLabel>
                     </div>
@@ -1329,7 +1427,7 @@ export default function EditorPage() {
                       <div className="grid grid-cols-2 gap-1.5">
                         <PropLabel label={t('editor.unit')}>
                           <select
-                            className={inputCls}
+                            className={selectCls}
                             value={selectedW.unit ?? ''}
                             onChange={(e) => updateSelected({ unit: e.target.value })}
                           >
@@ -1348,11 +1446,12 @@ export default function EditorPage() {
                             className={inputCls}
                             placeholder="auto"
                             value={selectedW.decimals ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const v = parseInt(e.target.value, 10)
                               updateSelected({
-                                decimals: e.target.value !== '' ? parseInt(e.target.value, 10) : undefined,
+                                decimals: e.target.value !== '' && Number.isFinite(v) ? v : undefined,
                               })
-                            }
+                            }}
                           />
                         </PropLabel>
                       </div>
@@ -1363,11 +1462,12 @@ export default function EditorPage() {
                             className={inputCls}
                             placeholder="auto"
                             value={selectedW.min ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value)
                               updateSelected({
-                                min: e.target.value !== '' ? parseFloat(e.target.value) : undefined,
+                                min: e.target.value !== '' && Number.isFinite(v) ? v : undefined,
                               })
-                            }
+                            }}
                           />
                         </PropLabel>
                         <PropLabel label={t('editor.maxVal')}>
@@ -1376,11 +1476,12 @@ export default function EditorPage() {
                             className={inputCls}
                             placeholder="auto"
                             value={selectedW.max ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value)
                               updateSelected({
-                                max: e.target.value !== '' ? parseFloat(e.target.value) : undefined,
+                                max: e.target.value !== '' && Number.isFinite(v) ? v : undefined,
                               })
-                            }
+                            }}
                           />
                         </PropLabel>
                       </div>
@@ -1390,11 +1491,12 @@ export default function EditorPage() {
                             type="number"
                             className={inputCls}
                             value={selectedW.warn_threshold ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value)
                               updateSelected({
-                                warn_threshold: e.target.value ? parseFloat(e.target.value) : undefined,
+                                warn_threshold: e.target.value !== '' && Number.isFinite(v) ? v : undefined,
                               })
-                            }
+                            }}
                           />
                         </PropLabel>
                         <PropLabel label={t('editor.criticalThreshold')}>
@@ -1402,11 +1504,12 @@ export default function EditorPage() {
                             type="number"
                             className={inputCls}
                             value={selectedW.critical_threshold ?? ''}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value)
                               updateSelected({
-                                critical_threshold: e.target.value ? parseFloat(e.target.value) : undefined,
+                                critical_threshold: e.target.value !== '' && Number.isFinite(v) ? v : undefined,
                               })
-                            }
+                            }}
                           />
                         </PropLabel>
                       </div>

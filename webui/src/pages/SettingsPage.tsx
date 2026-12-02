@@ -33,7 +33,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto p-5 space-y-6">
+    <div className="max-w-6xl mx-auto p-5 space-y-6">
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-xl font-bold text-slate-100">{t('settings.title')}</h1>
         <button

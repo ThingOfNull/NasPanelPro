@@ -26,17 +26,27 @@ export default function DisplayPage() {
 
   useEffect(() => {
     let active = true
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
 
-    Promise.all([api.getLayout(), api.getLive(), api.getDisplayStatus()])
-      .then(([lc, snap, st]) => {
-        if (!active) return
-        setLayout(lc)
-        setLive(snap)
-        setSceneIdx(st.scene_index ?? 0)
-      })
-      .catch(() => {})
+    const hydrate = () => {
+      Promise.all([api.getLayout(), api.getLive(), api.getDisplayStatus()])
+        .then(([lc, snap, st]) => {
+          if (!active) return
+          setLayout(lc)
+          setLive(snap)
+          setSceneIdx(st.scene_index ?? 0)
+        })
+        .catch(() => {
+          if (!active) return
+          retryTimer = setTimeout(hydrate, 1000)
+        })
+    }
+    hydrate()
 
     const unsub = subscribeStream({
+      onOpen: () => {
+        if (active) hydrate()
+      },
       onLayout: (lc) => setLayout(lc),
       onLive: (snap) => setLive(snap),
       onDisplay: (st) => setSceneIdx(st.scene_index ?? 0),
@@ -53,6 +63,7 @@ export default function DisplayPage() {
 
     return () => {
       active = false
+      if (retryTimer) clearTimeout(retryTimer)
       unsub()
       delete window.__naspanelWaitPaint
       window.__NASPANEL_READY = false

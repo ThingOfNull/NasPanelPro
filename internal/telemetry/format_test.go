@@ -28,3 +28,21 @@ func TestFormatValueUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildScalarExprEnvPartialOptionalDims(t *testing.T) {
+	env, ok := buildScalarExprEnv("user + system + guest_nice", map[string]float64{
+		"user":   12.5,
+		"system": 7.5,
+	})
+	if !ok {
+		t.Fatal("expected matched=true when at least one dimension exists")
+	}
+	if env["guest_nice"] != 0 || env["user"] != 12.5 || env["system"] != 7.5 {
+		t.Fatalf("unexpected env: %v", env)
+	}
+
+	_, ok2 := buildScalarExprEnv("nonexistent_a + nonexistent_b", map[string]float64{"user": 10})
+	if ok2 {
+		t.Fatal("expected matched=false when zero referenced dimensions exist")
+	}
+}

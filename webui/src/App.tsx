@@ -36,6 +36,13 @@ function StudioShell() {
     return () => unsub()
   }, [loadLayout, loadNodes, setLive, setDisplay, setStreamConnected, setStatus])
 
+  // Auto-dismiss transient info/ok status badges after 4.5s
+  useEffect(() => {
+    if (!status || statusKind === 'error') return
+    const timer = window.setTimeout(() => setStatus(''), 4500)
+    return () => window.clearTimeout(timer)
+  }, [status, statusKind, setStatus])
+
   const linkCls = ({ isActive }: { isActive: boolean }) =>
     `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
       isActive

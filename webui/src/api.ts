@@ -78,8 +78,9 @@ export const api = {
     return req<{ charts: ChartDiscoveryRow[] }>(`/api/netdata/discovery${q}`)
   },
   getChartMeta: (chartId: string, nodeId?: string) => {
-    const q = nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''
-    return req<ChartMetaResponse>(`/api/netdata/chart/${encodeURIComponent(chartId)}${q}`)
+    const params = new URLSearchParams({ id: chartId })
+    if (nodeId) params.set('node_id', nodeId)
+    return req<ChartMetaResponse>(`/api/netdata/chart-meta?${params.toString()}`)
   },
   getLogs: (limit = 400) => req<{ lines: string[] }>(`/api/logs?limit=${limit}`),
 }

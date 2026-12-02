@@ -73,8 +73,8 @@ func (f *File) Validate() error {
 		if strings.TrimSpace(n.Host) == "" {
 			return fmt.Errorf("node %q: empty host", id)
 		}
-		if n.Port < 0 {
-			return fmt.Errorf("node %q: invalid port", id)
+		if n.Port < 0 || n.Port > 65535 {
+			return fmt.Errorf("node %q: invalid port %d", id, n.Port)
 		}
 	}
 	return nil

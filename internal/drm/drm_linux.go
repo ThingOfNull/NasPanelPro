@@ -606,7 +606,17 @@ func (s *drmSurface) Flip() error {
 			FBID:   fbID,
 			Flags:  drmPageFlipEvent,
 		}
-		if err := ioctlPtr(s.fd, flipReq, unsafe.Pointer(&flip)); err == nil {
+		err := ioctlPtr(s.fd, flipReq, unsafe.Pointer(&flip))
+		if err == unix.EBUSY {
+			// Previous vblank flip still pending; drain once and retry
+			pfd := []unix.PollFd{{Fd: int32(s.fd), Events: unix.POLLIN}}
+			if n, perr := unix.Poll(pfd, 32); perr == nil && n > 0 {
+				var evBuf [128]byte
+				_, _ = unix.Read(s.fd, evBuf[:])
+			}
+			err = ioctlPtr(s.fd, flipReq, unsafe.Pointer(&flip))
+		}
+		if err == nil {
 			// Wait up to 80ms for vsync flip completion event to drain cleanly
 			pfd := []unix.PollFd{{Fd: int32(s.fd), Events: unix.POLLIN}}
 			if n, perr := unix.Poll(pfd, 80); perr == nil && n > 0 {
@@ -616,8 +626,10 @@ func (s *drmSurface) Flip() error {
 			s.front = back
 			return nil
 		}
-		// Driver doesn't support page flip or CRTC needs reset; fall back cleanly to SETCRTC
-		s.useFlip = false
+		// Only permanently disable page-flip if driver does not support it; transient errors fall back for this frame.
+		if err == unix.ENOTSUP || err == unix.ENOSYS || err == unix.EINVAL || err == unix.EOPNOTSUPP {
+			s.useFlip = false
+		}
 	}
 
 	if err := s.setCRTC(fbID); err != nil {

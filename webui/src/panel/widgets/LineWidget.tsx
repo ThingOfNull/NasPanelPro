@@ -3,24 +3,71 @@ import type { Widget, WidgetLiveData } from '../../types'
 import type { PanelTheme } from '../themes'
 import { WidgetCard } from './WidgetCard'
 
+function niceCeil(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 1
+  const exp = Math.floor(Math.log10(raw))
+  const mag = 10 ** exp
+  const frac = raw / mag
+  let nice = 1
+  if (frac <= 1) nice = 1
+  else if (frac <= 1.2) nice = 1.2
+  else if (frac <= 1.5) nice = 1.5
+  else if (frac <= 2) nice = 2
+  else if (frac <= 2.5) nice = 2.5
+  else if (frac <= 3) nice = 3
+  else if (frac <= 4) nice = 4
+  else if (frac <= 5) nice = 5
+  else if (frac <= 6) nice = 6
+  else if (frac <= 8) nice = 8
+  else nice = 10
+  return nice * mag
+}
+
+function niceBinaryCeil(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0) return 1024
+  if (raw < 1024) return niceCeil(raw)
+  const scale = raw >= 1024 * 1024 ? 1024 * 1024 : 1024
+  return niceCeil(raw / scale) * scale
+}
+
 function formatAxisTick(v: number, unit?: string, chartUnits?: string): string {
   if (!Number.isFinite(v)) return ''
+  if (Math.abs(v) < 1e-6) return '0'
   const u = (unit && unit !== 'auto' ? unit : chartUnits || '').toLowerCase()
   if (u.includes('percent') || u === '%') return `${Math.round(v)}%`
   if (u.includes('celsius') || u === '°c') return `${Math.round(v)}°`
   if (u === 'watts' || u === 'w') return `${Math.round(v)}W`
   if (u.includes('kilobits/s') || u === 'kbps') {
     if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}G`
-    if (v >= 1_000) return `${(v / 1_000).toFixed(0)}M`
+    if (v >= 1_000) return `${Math.round(v / 1_000)}M`
     return `${Math.round(v)}K`
   }
   if (u.includes('kib/s') || u === 'kibps') {
     if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)}G`
-    if (v >= 1024) return `${(v / 1024).toFixed(0)}M`
+    if (v >= 1024) return `${Math.round(v / 1024)}M`
     return `${Math.round(v)}K`
+  }
+  if (u === 'gib') {
+    if (v >= 1024) return `${(v / 1024).toFixed(1)}T`
+    return `${v >= 10 ? Math.round(v) : v.toFixed(1)}G`
   }
   if (u === 'mib') {
     if (v >= 1024) return `${(v / 1024).toFixed(1)}G`
+    return `${Math.round(v)}M`
+  }
+  if (u === 'mibps' || u.includes('mib/s')) {
+    if (v >= 1024) return `${(v / 1024).toFixed(1)}G`
+    return `${v >= 10 ? Math.round(v) : v.toFixed(1)}M`
+  }
+  if (u === 'bytes') {
+    if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(1)}G`
+    if (v >= 1024 ** 2) return `${Math.round(v / 1024 ** 2)}M`
+    if (v >= 1024) return `${Math.round(v / 1024)}K`
+    return `${Math.round(v)}B`
+  }
+  if (u === 'rpm') return `${Math.round(v)}`
+  if (u === 'mhz') {
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}G`
     return `${Math.round(v)}M`
   }
   if (Math.abs(v) >= 10000) return `${(v / 1000).toFixed(0)}k`
@@ -168,7 +215,17 @@ export function LineWidget({
     autoMax = 1
   }
   const minV = widget.min !== undefined ? widget.min : Math.min(0, autoMin)
-  let maxV = widget.max !== undefined ? widget.max : autoMax * 1.12
+  const effUnit = (widget.unit && widget.unit !== 'auto' ? widget.unit : data.chart_units || '').toLowerCase()
+  const isBinary = effUnit.includes('kib') || effUnit.includes('mib') || effUnit.includes('gib') || effUnit === 'bytes'
+  let maxV: number
+  if (widget.max !== undefined) {
+    maxV = widget.max
+  } else if (autoMax <= 0) {
+    maxV = 0
+  } else {
+    const padded = autoMax * 1.08
+    maxV = isBinary ? niceBinaryCeil(padded) : niceCeil(padded)
+  }
   if (maxV <= minV) maxV = minV + 1
 
   // Use widget's real pixel dimensions for crisp non-distorted SVG rendering!

@@ -149,10 +149,20 @@ export function resolveThresholdColor(
   theme: PanelTheme,
 ): { color: string; level: 'normal' | 'warn' | 'critical' } {
   if (value !== undefined && Number.isFinite(value)) {
-    if (criticalThreshold && criticalThreshold > 0 && value >= criticalThreshold) {
+    if (
+      criticalThreshold !== undefined &&
+      Number.isFinite(criticalThreshold) &&
+      criticalThreshold !== 0 &&
+      value >= criticalThreshold
+    ) {
       return { color: theme.critical, level: 'critical' }
     }
-    if (warnThreshold && warnThreshold > 0 && value >= warnThreshold) {
+    if (
+      warnThreshold !== undefined &&
+      Number.isFinite(warnThreshold) &&
+      warnThreshold !== 0 &&
+      value >= warnThreshold
+    ) {
       return { color: theme.warn, level: 'warn' }
     }
   }

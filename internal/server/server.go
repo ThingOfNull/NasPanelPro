@@ -97,6 +97,7 @@ func Start(ctx context.Context, opt Options) error {
 
 	indexHTML, staticFS := loadWebUI()
 	serveSPA := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
 		c.Data(http.StatusOK, "text/html; charset=utf-8", indexHTML)
 	}
 	r.GET("/", serveSPA)
@@ -104,7 +105,11 @@ func Start(ctx context.Context, opt Options) error {
 
 	if staticFS != nil {
 		if sub, err := fs.Sub(staticFS, "assets"); err == nil {
-			r.StaticFS("/assets", http.FS(sub))
+			assetsGroup := r.Group("/assets", func(c *gin.Context) {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+				c.Next()
+			})
+			assetsGroup.StaticFS("/", http.FS(sub))
 		}
 	}
 
@@ -136,9 +141,6 @@ func Start(ctx context.Context, opt Options) error {
 			}
 			if opt.Telemetry != nil {
 				opt.Telemetry.TriggerPoll()
-			}
-			if opt.Renderer != nil {
-				opt.Renderer.TriggerCapture(false)
 			}
 			c.JSON(http.StatusOK, gin.H{"ok": true})
 		})
@@ -290,6 +292,14 @@ func Start(ctx context.Context, opt Options) error {
 				select {
 				case layoutCh <- lc:
 				default:
+					select {
+					case <-layoutCh:
+					default:
+					}
+					select {
+					case layoutCh <- lc:
+					default:
+					}
 				}
 			})
 			defer unsubLayout()
@@ -488,8 +498,12 @@ func Start(ctx context.Context, opt Options) error {
 			}
 			c.JSON(http.StatusOK, gin.H{"charts": rows})
 		})
-		api.GET("/netdata/chart/:id", func(c *gin.Context) {
-			id := strings.TrimPrefix(c.Param("id"), "/")
+		serveChartMeta := func(c *gin.Context, id string) {
+			id = strings.TrimPrefix(strings.TrimSpace(id), "/")
+			if id == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "missing chart id"})
+				return
+			}
 			_, cc, ok := resolveNodeClient(c.Query("node_id"), opt)
 			if !ok {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "no netdata node configured"})
@@ -511,6 +525,12 @@ func Start(ctx context.Context, opt Options) error {
 				"dimension_infos": netdata.DimensionInfos(ch),
 				"dimension_meta":  ch.Dimensions,
 			})
+		}
+		api.GET("/netdata/chart-meta", func(c *gin.Context) {
+			serveChartMeta(c, c.Query("id"))
+		})
+		api.GET("/netdata/chart/*id", func(c *gin.Context) {
+			serveChartMeta(c, c.Param("id"))
 		})
 		api.GET("/netdata/data", func(c *gin.Context) {
 			chart := strings.TrimSpace(c.Query("chart"))

@@ -111,6 +111,16 @@ export function GaugeWidget({
             </filter>
           </defs>
 
+          {/* Subtle concentric inner instrument hairline matching exact arc sweep */}
+          <path
+            d={describeArc(cx, cy, r - strokeW * 0.95, startDeg, endDeg)}
+            fill="none"
+            stroke={theme.gridLine}
+            strokeWidth="0.9"
+            strokeDasharray="2 4"
+            opacity="0.75"
+          />
+
           {/* Outer scale ticks */}
           {ticks.map((tk, i) => (
             <line

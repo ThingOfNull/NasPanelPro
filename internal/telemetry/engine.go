@@ -395,7 +395,13 @@ func evalScalarWidget(out WidgetLiveData, w *layout.Widget, sr *netdata.ChartDat
 			return out
 		}
 		_, exprOnly := metricexpr.SplitLabeledExpr(lines[0])
-		v, err := metricexpr.EvalScalar(exprOnly, sr.Latest)
+		env, matched := buildScalarExprEnv(exprOnly, sr.Latest)
+		if !matched {
+			out.Error = "dimension not found"
+			out.Formatted = "—"
+			return out
+		}
+		v, err := metricexpr.EvalScalar(exprOnly, env)
 		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			if err != nil {
 				out.Error = err.Error()
@@ -448,13 +454,8 @@ func evalLineWidget(out WidgetLiveData, w *layout.Widget, sr *netdata.ChartDataS
 			if err != nil || len(ids) == 0 {
 				continue
 			}
-			sub := make(map[string][]float64, len(ids))
-			for _, id := range ids {
-				if pts, ok := sr.Series[id]; ok {
-					sub[id] = pts
-				}
-			}
-			if len(sub) == 0 {
+			sub, matched := buildSeriesExprEnv(ids, sr.Series)
+			if !matched {
 				continue
 			}
 			rawPts, err := metricexpr.EvalSeries(exprOnly, sub)
@@ -535,7 +536,11 @@ func evalHistogramWidget(out WidgetLiveData, w *layout.Widget, sr *netdata.Chart
 			if lbl == "" {
 				lbl = fmt.Sprintf("#%d", i+1)
 			}
-			v, err := metricexpr.EvalScalar(exprOnly, sr.Latest)
+			env, matched := buildScalarExprEnv(exprOnly, sr.Latest)
+			if !matched {
+				continue
+			}
+			v, err := metricexpr.EvalScalar(exprOnly, env)
 			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 				continue
 			}
@@ -577,4 +582,52 @@ func evalHistogramWidget(out WidgetLiveData, w *layout.Widget, sr *netdata.Chart
 	out.Value = &v0
 	out.Formatted = bars[0].Formatted
 	return out
+}
+
+// buildScalarExprEnv populates all referenced identifiers so optional missing Netdata dimensions
+// (e.g. guest_nice on non-VM kernels) default to 0.0 instead of failing with nil arithmetic,
+// while still returning matched=false if none of the referenced dimensions exist.
+func buildScalarExprEnv(exprStr string, latest map[string]float64) (map[string]float64, bool) {
+	ids, err := metricexpr.IdentifierNames(exprStr)
+	if err != nil || len(ids) == 0 {
+		return latest, len(latest) > 0
+	}
+	env := make(map[string]float64, len(ids))
+	matched := false
+	for _, id := range ids {
+		if v, ok := latest[id]; ok && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			env[id] = v
+			matched = true
+		} else {
+			env[id] = 0
+		}
+	}
+	return env, matched
+}
+
+func buildSeriesExprEnv(ids []string, series map[string][]float64) (map[string][]float64, bool) {
+	sub := make(map[string][]float64, len(ids))
+	refLen := 0
+	for _, id := range ids {
+		if pts, ok := series[id]; ok && len(pts) > 0 {
+			sub[id] = pts
+			if refLen == 0 || len(pts) < refLen {
+				refLen = len(pts)
+			}
+		}
+	}
+	if len(sub) == 0 || refLen == 0 {
+		return nil, false
+	}
+	// Zero-fill optional missing dimensions to match refLen so expressions stay valid across heterogeneous hosts.
+	var zeros []float64
+	for _, id := range ids {
+		if _, ok := sub[id]; !ok {
+			if zeros == nil {
+				zeros = make([]float64, refLen)
+			}
+			sub[id] = zeros
+		}
+	}
+	return sub, true
 }
