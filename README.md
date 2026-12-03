@@ -4,6 +4,10 @@
 
 A **modern, true 100% WYSIWYG**, X11/Wayland-less **direct Linux DRM/KMS hardware telemetry panel** for home NAS / TrueNAS / homelab secondary displays (such as 8.8" / 7.9" `480×1280` / `1280×480` bar LCD screens).
 
+![NasPanel Pro live DRM display output](docs/screenshot.png)
+
+*Live output captured directly from `/dev/dri/card0` hardware framebuffer (`480×1280@60Hz` rotated `90°` to `1280×480`).*
+
 ---
 
 ## Architecture Highlights
